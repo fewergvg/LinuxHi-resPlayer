@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=ArchiveTune
+Comment=Bit-perfect local FLAC music player with synced lyrics
+Exec=archivetune
+Icon=archivetune
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Player;
+Keywords=flac;music;lyrics;bitperfect;

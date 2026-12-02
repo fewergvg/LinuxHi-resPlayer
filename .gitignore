@@ -1,0 +1,14 @@
+/target/
+/src-tauri/target/
+/node_modules/
+/dist/
+*.pkg.tar.zst
+*.tar.gz
+
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/cargo-home/
+/packaging/arch/*.tar.*
+/packaging/arch/*.log
+
+# Cargo.lock is intentionally tracked for this application.

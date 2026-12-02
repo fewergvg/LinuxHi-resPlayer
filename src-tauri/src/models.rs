@@ -1,0 +1,333 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: i64,
+    pub path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: Option<String>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+    pub year: Option<u32>,
+    pub duration_ms: u64,
+    pub sample_rate: Option<u32>,
+    pub bit_depth: Option<u8>,
+    pub channels: Option<u8>,
+    pub bitrate_kbps: Option<u32>,
+    pub format: String,
+    pub file_size: u64,
+    pub cover_path: Option<String>,
+    pub accent_color: Option<String>,
+    pub has_lyrics: bool,
+    pub is_favorite: bool,
+    pub play_count: u32,
+    pub last_played: Option<i64>,
+    pub date_added: i64,
+    pub replaygain_track: Option<f64>,
+    pub replaygain_album: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackTechnicalInfo {
+    pub path: String,
+    pub file_size: u64,
+    pub format: String,
+    pub sample_rate: Option<u32>,
+    pub bit_depth: Option<u8>,
+    pub channels: Option<u8>,
+    pub bitrate_kbps: Option<u32>,
+    pub duration_ms: u64,
+    pub is_lossless: bool,
+    pub is_hi_res: bool,
+    pub replaygain_track: Option<f64>,
+    pub replaygain_album: Option<f64>,
+    pub tags: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub created_at: i64,
+    pub track_count: u32,
+    pub total_duration_ms: u64,
+    pub cover_path: Option<String>,
+    pub track_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgress {
+    pub total: usize,
+    pub processed: usize,
+    pub added_or_updated: usize,
+    pub current_file: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricWord {
+    pub time_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricLine {
+    pub time_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    pub words: Vec<LyricWord>,
+    #[serde(default)]
+    pub is_background: bool,
+    #[serde(default)]
+    pub agent: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsPayload {
+    pub synced: bool,
+    #[serde(default)]
+    pub word_synced: bool,
+    pub source: String,
+    pub lines: Vec<LyricLine>,
+    pub raw_text: String,
+    pub offset_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DacCapabilities {
+    pub card_number: u32,
+    pub device_number: u32,
+    pub card_name: String,
+    pub is_usb_dac: bool,
+    pub usb_id: Option<String>,
+    pub supported_rates: Vec<u32>,
+    pub supported_formats: Vec<String>,
+    pub supports_dsd: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioDevice {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub backend: String, // "alsa-direct" | "pipewire" | "pulse" | "alsa" | "auto" | "other"
+    pub is_hardware_direct: bool,
+    pub is_usb_dac: bool,
+    pub dac_info: Option<DacCapabilities>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareOutputParams {
+    pub card_device: String,
+    pub access: Option<String>,
+    pub format: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u32>,
+    pub period_size: Option<u32>,
+    pub buffer_size: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PipeWireStatus {
+    pub available: bool,
+    pub clock_rate: Option<u32>,
+    pub force_rate: Option<u32>,
+    pub allowed_rates: Vec<u32>,
+    pub quantum: Option<u32>,
+    pub multi_rate_configured: bool,
+    pub config_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EqualizerSettings {
+    pub enabled: bool,
+    pub preset: String,
+    pub preamp_db: f64,
+    /// 10 bands: 32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000 Hz (-12.0..+12.0 dB)
+    pub bands: Vec<f64>,
+}
+
+impl Default for EqualizerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: "Flat".to_string(),
+            preamp_db: 0.0,
+            bands: vec![0.0; 10],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignalPathStatus {
+    pub status: String, // "bit-perfect" | "lossless" | "resampled" | "dsp" | "idle"
+    pub summary: String,
+    pub source_sample_rate: Option<u32>,
+    pub source_bit_depth: Option<u8>,
+    pub source_format: Option<String>,
+    pub decoder_sample_rate: Option<u32>,
+    pub decoder_format: Option<String>,
+    pub output_sample_rate: Option<u32>,
+    pub output_format: Option<String>,
+    pub hardware_sample_rate: Option<u32>,
+    pub hardware_format: Option<String>,
+    pub hardware_device: Option<String>,
+    pub dsp_active: bool,
+    pub dsp_details: Vec<String>,
+    pub resampled: bool,
+    pub exclusive_mode: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackState {
+    pub playing: bool,
+    pub paused: bool,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub volume: f64,
+    pub muted: bool,
+    pub bit_perfect: bool,
+    pub pipewire_auto_rate: bool,
+    pub gapless: bool,
+    pub replaygain_mode: String, // "no" | "track" | "album"
+    pub playback_speed: f64,
+    pub audio_device: String,
+    pub current_ao: String,
+    pub output_sample_rate: Option<u32>,
+    pub output_format: Option<String>,
+    pub output_channels: Option<String>,
+    pub decoder_sample_rate: Option<u32>,
+    pub decoder_format: Option<String>,
+    pub codec: Option<String>,
+    pub audio_bitrate: Option<u64>,
+    pub current_path: Option<String>,
+    pub next_path: Option<String>,
+    pub hardware_params: Option<HardwareOutputParams>,
+    pub signal_path: SignalPathStatus,
+    pub eq: EqualizerSettings,
+    pub error: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_scrobble_percent() -> u8 {
+    50
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LastFmSettings {
+    pub enabled: bool,
+    pub api_key: String,
+    pub api_secret: String,
+    pub session_key: Option<String>,
+    pub username: Option<String>,
+    pub send_now_playing: bool,
+    pub sync_love: bool,
+    pub scrobble_percent: u8,
+}
+
+impl Default for LastFmSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            api_key: String::new(),
+            api_secret: String::new(),
+            session_key: None,
+            username: None,
+            send_now_playing: true,
+            sync_love: true,
+            scrobble_percent: default_scrobble_percent(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastFmAuthToken {
+    pub token: String,
+    pub auth_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastFmStatus {
+    pub connected: bool,
+    pub username: Option<String>,
+    pub pending_scrobbles: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub music_dirs: Vec<String>,
+    pub theme: String, // "dark" | "amoled" | "light"
+    pub dynamic_colors: bool,
+    pub bit_perfect: bool,
+    pub pipewire_auto_rate: bool,
+    pub audio_device: String,
+    pub volume: f64,
+    pub replaygain_mode: String,
+    pub gapless: bool,
+    pub eq: EqualizerSettings,
+    pub lrclib_fallback: bool,
+    #[serde(default = "default_true")]
+    pub prefer_word_lyrics: bool,
+    pub auto_save_lrc: bool,
+    pub lyrics_font_size: u32,
+    pub lyrics_center_align: bool,
+    #[serde(default)]
+    pub lastfm: LastFmSettings,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        let default_dir = dirs::audio_dir()
+            .unwrap_or_else(|| {
+                dirs::home_dir()
+                    .unwrap_or_else(|| std::path::PathBuf::from("/"))
+                    .join("Music")
+            })
+            .to_string_lossy()
+            .to_string();
+        Self {
+            music_dirs: vec![default_dir],
+            theme: "dark".to_string(),
+            dynamic_colors: true,
+            bit_perfect: true,
+            pipewire_auto_rate: false,
+            audio_device: "auto".to_string(),
+            volume: 100.0,
+            replaygain_mode: "no".to_string(),
+            gapless: true,
+            eq: EqualizerSettings::default(),
+            lrclib_fallback: true,
+            prefer_word_lyrics: true,
+            auto_save_lrc: false,
+            lyrics_font_size: 24,
+            lyrics_center_align: false,
+            lastfm: LastFmSettings::default(),
+        }
+    }
+}

@@ -1,0 +1,231 @@
+export interface Track {
+  id: number;
+  path: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist: string;
+  genre: string | null;
+  trackNumber: number | null;
+  discNumber: number | null;
+  year: number | null;
+  durationMs: number;
+  sampleRate: number | null;
+  bitDepth: number | null;
+  channels: number | null;
+  bitrateKbps: number | null;
+  format: string;
+  fileSize: number;
+  coverPath: string | null;
+  accentColor: string | null;
+  hasLyrics: boolean;
+  isFavorite: boolean;
+  playCount: number;
+  lastPlayed: number | null;
+  dateAdded: number;
+  replaygainTrack: number | null;
+  replaygainAlbum: number | null;
+}
+
+export interface TrackTechnicalInfo {
+  path: string;
+  fileSize: number;
+  format: string;
+  sampleRate: number | null;
+  bitDepth: number | null;
+  channels: number | null;
+  bitrateKbps: number | null;
+  durationMs: number;
+  isLossless: boolean;
+  isHiRes: boolean;
+  replaygainTrack: number | null;
+  replaygainAlbum: number | null;
+  tags: [string, string][];
+}
+
+export interface Playlist {
+  id: number;
+  name: string;
+  description: string;
+  createdAt: number;
+  trackCount: number;
+  totalDurationMs: number;
+  coverPath: string | null;
+  trackPaths: string[];
+}
+
+export interface ScanProgress {
+  total: number;
+  processed: number;
+  addedOrUpdated: number;
+  currentFile: string;
+  done: boolean;
+}
+
+export interface LyricWord {
+  timeMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface LyricLine {
+  timeMs: number;
+  endMs: number;
+  text: string;
+  words: LyricWord[];
+  isBackground?: boolean;
+  agent?: string | null;
+}
+
+export interface LyricsPayload {
+  synced: boolean;
+  wordSynced: boolean;
+  source: string;
+  lines: LyricLine[];
+  rawText: string;
+  offsetMs: number;
+}
+
+export interface DacCapabilities {
+  cardNumber: number;
+  deviceNumber: number;
+  cardName: string;
+  isUsbDac: boolean;
+  usbId: string | null;
+  supportedRates: number[];
+  supportedFormats: string[];
+  supportsDsd: boolean;
+}
+
+export interface AudioDevice {
+  id: string;
+  name: string;
+  description: string;
+  backend: string;
+  isHardwareDirect: boolean;
+  isUsbDac: boolean;
+  dacInfo: DacCapabilities | null;
+}
+
+export interface HardwareOutputParams {
+  cardDevice: string;
+  access: string | null;
+  format: string | null;
+  sampleRate: number | null;
+  channels: number | null;
+  periodSize: number | null;
+  bufferSize: number | null;
+}
+
+export interface PipeWireStatus {
+  available: boolean;
+  clockRate: number | null;
+  forceRate: number | null;
+  allowedRates: number[];
+  quantum: number | null;
+  multiRateConfigured: boolean;
+  configPath: string;
+}
+
+export interface EqualizerSettings {
+  enabled: boolean;
+  preset: string;
+  preampDb: number;
+  bands: number[];
+}
+
+export interface SignalPathStatus {
+  status: "bit-perfect" | "lossless" | "resampled" | "dsp" | "idle" | string;
+  summary: string;
+  sourceSampleRate: number | null;
+  sourceBitDepth: number | null;
+  sourceFormat: string | null;
+  decoderSampleRate: number | null;
+  decoderFormat: string | null;
+  outputSampleRate: number | null;
+  outputFormat: string | null;
+  hardwareSampleRate: number | null;
+  hardwareFormat: string | null;
+  hardwareDevice: string | null;
+  dspActive: boolean;
+  dspDetails: string[];
+  resampled: boolean;
+  exclusiveMode: boolean;
+}
+
+export interface PlaybackState {
+  playing: boolean;
+  paused: boolean;
+  positionMs: number;
+  durationMs: number;
+  volume: number;
+  muted: boolean;
+  bitPerfect: boolean;
+  pipewireAutoRate: boolean;
+  gapless: boolean;
+  replaygainMode: string;
+  playbackSpeed: number;
+  audioDevice: string;
+  currentAo: string;
+  outputSampleRate: number | null;
+  outputFormat: string | null;
+  outputChannels: string | null;
+  decoderSampleRate: number | null;
+  decoderFormat: string | null;
+  codec: string | null;
+  audioBitrate: number | null;
+  currentPath: string | null;
+  nextPath: string | null;
+  hardwareParams: HardwareOutputParams | null;
+  signalPath: SignalPathStatus;
+  eq: EqualizerSettings;
+  error: string | null;
+}
+
+export interface LastFmSettings {
+  enabled: boolean;
+  apiKey: string;
+  apiSecret: string;
+  sessionKey: string | null;
+  username: string | null;
+  sendNowPlaying: boolean;
+  syncLove: boolean;
+  scrobblePercent: number;
+}
+
+export interface LastFmAuthToken {
+  token: string;
+  authUrl: string;
+}
+
+export interface LastFmStatus {
+  connected: boolean;
+  username: string | null;
+  pendingScrobbles: number;
+}
+
+export interface AppSettings {
+  musicDirs: string[];
+  theme: ThemeMode;
+  dynamicColors: boolean;
+  bitPerfect: boolean;
+  pipewireAutoRate: boolean;
+  audioDevice: string;
+  volume: number;
+  replaygainMode: string;
+  gapless: boolean;
+  eq: EqualizerSettings;
+  lrclibFallback: boolean;
+  preferWordLyrics: boolean;
+  autoSaveLrc: boolean;
+  lyricsFontSize: number;
+  lyricsCenterAlign: boolean;
+  lastfm: LastFmSettings;
+}
+
+export type ThemeMode = "dark" | "amoled" | "light";
+export type NavTab = "home" | "library" | "nowPlaying" | "audio" | "settings";
+export type LibrarySubTab = "tracks" | "albums" | "artists" | "folders" | "playlists";
+export type RepeatMode = "off" | "all" | "one";
+export type QualityFilter = "all" | "hires" | "lossless" | "lyrics" | "favorites";
+export type TrackSortKey = "default" | "title" | "artist" | "album" | "quality" | "duration" | "plays" | "recent";

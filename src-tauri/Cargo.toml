@@ -1,0 +1,30 @@
+[package]
+name = "archivetune-linux"
+version = "0.1.0"
+description = "Bit-perfect local FLAC music player with synced lyrics for Arch Linux, inspired by ArchiveTune"
+authors = ["ArchiveTune Linux"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+lofty = "0.22"
+walkdir = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+dirs = "6"
+once_cell = "1"
+parking_lot = "0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+reqwest = { version = "0.13", features = ["json", "query"] }
+base64 = "0.23"
+flate2 = "1.1"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

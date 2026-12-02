@@ -1,0 +1,20 @@
+[package]
+name = "archivetune-linux"
+version = "0.1.0"
+edition = "2021"
+description = "A local-first, Wayland-native music player for Linux"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "archivetune-linux"
+path = "src/main.rs"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
+adw = { package = "libadwaita", version = "0.8", features = ["v1_6"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

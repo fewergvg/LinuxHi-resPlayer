@@ -1,0 +1,527 @@
+mod audio;
+mod lastfm;
+mod library;
+mod lyrics;
+mod models;
+mod mpris;
+
+use audio::AudioEngine;
+use models::{
+    AppSettings, AudioDevice, EqualizerSettings, LastFmAuthToken, LastFmStatus, LyricsPayload,
+    PipeWireStatus, PlaybackState, Playlist, Track, TrackTechnicalInfo,
+};
+use mpris::MprisHandle;
+use std::process::Command;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+
+struct AppState {
+    audio: Arc<AudioEngine>,
+    mpris: MprisHandle,
+}
+
+#[tauri::command]
+fn get_settings() -> AppSettings {
+    library::load_app_settings()
+}
+
+#[tauri::command]
+fn save_settings(settings: AppSettings, state: State<AppState>) -> Result<AppSettings, String> {
+    library::save_app_settings(&settings)?;
+    state.audio.apply_initial_settings(
+        settings.bit_perfect,
+        settings.pipewire_auto_rate,
+        &settings.audio_device,
+        settings.volume,
+        &settings.replaygain_mode,
+        settings.gapless,
+        settings.eq.clone(),
+    );
+    Ok(settings)
+}
+
+#[tauri::command]
+async fn pick_music_folder() -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(|| {
+        // Try zenity first, then kdialog (both work seamlessly via xdg-desktop-portal on Wayland/Hyprland)
+        if let Ok(out) = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--directory",
+                "--title=Select Music Folder",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Ok(Some(s));
+                }
+            } else {
+                return Ok(None);
+            }
+        }
+
+        if let Ok(out) = Command::new("kdialog")
+            .args(["--getexistingdirectory", "--title", "Select Music Folder"])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Ok(Some(s));
+                }
+            } else {
+                return Ok(None);
+            }
+        }
+
+        Err("Neither zenity nor kdialog is installed — enter the folder path manually.".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_library() -> Result<Vec<Track>, String> {
+    tokio::task::spawn_blocking(library::get_all_tracks)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn scan_library(dirs: Vec<String>, app: AppHandle) -> Result<Vec<Track>, String> {
+    let mut settings = library::load_app_settings();
+    if !dirs.is_empty() {
+        settings.music_dirs = dirs.clone();
+        let _ = library::save_app_settings(&settings);
+    }
+    let target_dirs = if dirs.is_empty() {
+        settings.music_dirs
+    } else {
+        dirs
+    };
+
+    tokio::task::spawn_blocking(move || {
+        library::scan_directories(&target_dirs, |progress| {
+            let _ = app.emit("scan-progress", progress);
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_track_technical_info(path: String) -> Result<TrackTechnicalInfo, String> {
+    tokio::task::spawn_blocking(move || library::get_track_technical_info(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn toggle_favorite(path: String) -> Result<bool, String> {
+    library::toggle_favorite(&path)
+}
+
+#[tauri::command]
+fn record_play(path: String) -> Result<(), String> {
+    library::record_play(&path)
+}
+
+// ---------- Playlists ----------
+
+#[tauri::command]
+fn get_playlists() -> Result<Vec<Playlist>, String> {
+    library::get_playlists()
+}
+
+#[tauri::command]
+fn create_playlist(name: String, description: Option<String>) -> Result<Playlist, String> {
+    library::create_playlist(&name, description.as_deref().unwrap_or(""))
+}
+
+#[tauri::command]
+fn rename_playlist(id: i64, name: String) -> Result<(), String> {
+    library::rename_playlist(id, &name)
+}
+
+#[tauri::command]
+fn delete_playlist(id: i64) -> Result<(), String> {
+    library::delete_playlist(id)
+}
+
+#[tauri::command]
+fn add_tracks_to_playlist(playlist_id: i64, paths: Vec<String>) -> Result<(), String> {
+    library::add_tracks_to_playlist(playlist_id, &paths)
+}
+
+#[tauri::command]
+fn remove_track_from_playlist(playlist_id: i64, path: String) -> Result<(), String> {
+    library::remove_track_from_playlist(playlist_id, &path)
+}
+
+// ---------- Lyrics ----------
+
+#[tauri::command]
+async fn get_lyrics(path: String) -> LyricsPayload {
+    tokio::task::spawn_blocking(move || lyrics::load_lyrics_for_track(&path))
+        .await
+        .unwrap_or(LyricsPayload {
+            synced: false,
+            word_synced: false,
+            source: "None".to_string(),
+            lines: vec![],
+            raw_text: String::new(),
+            offset_ms: 0,
+        })
+}
+
+#[tauri::command]
+async fn fetch_online_lyrics(
+    path: String,
+    title: String,
+    artist: String,
+    album: String,
+    duration_ms: u64,
+    save_sidecar: bool,
+    prefer_word_lyrics: Option<bool>,
+    keep_existing_if_no_word: Option<bool>,
+) -> Result<LyricsPayload, String> {
+    lyrics::fetch_online_lyrics(
+        &path,
+        &title,
+        &artist,
+        &album,
+        duration_ms,
+        save_sidecar,
+        prefer_word_lyrics.unwrap_or(true),
+        keep_existing_if_no_word.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+fn save_lyrics_offset(path: String, offset_ms: i64) -> Result<(), String> {
+    library::set_lyrics_offset(&path, offset_ms)
+}
+
+// ---------- Audio / DAC / PipeWire ----------
+
+#[tauri::command]
+async fn get_audio_devices() -> Vec<AudioDevice> {
+    tokio::task::spawn_blocking(audio::list_audio_devices)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn get_pipewire_status() -> PipeWireStatus {
+    tokio::task::spawn_blocking(audio::get_pipewire_status)
+        .await
+        .unwrap_or(PipeWireStatus {
+            available: false,
+            clock_rate: None,
+            force_rate: None,
+            allowed_rates: vec![],
+            quantum: None,
+            multi_rate_configured: false,
+            config_path: String::new(),
+        })
+}
+
+#[tauri::command]
+async fn install_pipewire_bitperfect() -> Result<PipeWireStatus, String> {
+    tokio::task::spawn_blocking(audio::install_pipewire_bitperfect_config)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn play_track(
+    path: String,
+    sample_rate: Option<u32>,
+    bit_depth: Option<u8>,
+    format: Option<String>,
+    state: State<AppState>,
+) -> Result<(), String> {
+    let _ = library::record_play(&path);
+    state
+        .audio
+        .play_file(&path, sample_rate, bit_depth, format, None, false)
+}
+
+#[tauri::command]
+fn set_next_track(
+    path: Option<String>,
+    sample_rate: Option<u32>,
+    bit_depth: Option<u8>,
+    format: Option<String>,
+    state: State<AppState>,
+) {
+    state
+        .audio
+        .set_next_track(path, sample_rate, bit_depth, format);
+}
+
+#[tauri::command]
+fn toggle_pause(state: State<AppState>) -> bool {
+    state.audio.toggle_pause()
+}
+
+#[tauri::command]
+fn stop_playback(state: State<AppState>) {
+    state.audio.stop();
+}
+
+#[tauri::command]
+fn seek_to(position_ms: u64, state: State<AppState>) {
+    state.audio.seek_to(position_ms);
+}
+
+#[tauri::command]
+fn set_volume(volume: f64, state: State<AppState>) {
+    state.audio.set_volume(volume);
+    let mut settings = library::load_app_settings();
+    settings.volume = volume.clamp(0.0, 100.0);
+    let _ = library::save_app_settings(&settings);
+}
+
+#[tauri::command]
+fn toggle_mute(state: State<AppState>) -> bool {
+    state.audio.toggle_mute()
+}
+
+#[tauri::command]
+fn set_bit_perfect(enabled: bool, state: State<AppState>) {
+    state.audio.set_bit_perfect(enabled);
+    let mut settings = library::load_app_settings();
+    settings.bit_perfect = enabled;
+    let _ = library::save_app_settings(&settings);
+}
+
+#[tauri::command]
+fn set_pipewire_auto_rate(enabled: bool, state: State<AppState>) {
+    state.audio.set_pipewire_auto_rate(enabled);
+    let mut settings = library::load_app_settings();
+    settings.pipewire_auto_rate = enabled;
+    let _ = library::save_app_settings(&settings);
+}
+
+#[tauri::command]
+fn set_gapless(enabled: bool, state: State<AppState>) {
+    state.audio.set_gapless(enabled);
+    let mut settings = library::load_app_settings();
+    settings.gapless = enabled;
+    let _ = library::save_app_settings(&settings);
+}
+
+#[tauri::command]
+fn set_replaygain(mode: String, state: State<AppState>) {
+    state.audio.set_replaygain(&mode);
+    let mut settings = library::load_app_settings();
+    settings.replaygain_mode = mode;
+    let _ = library::save_app_settings(&settings);
+}
+
+#[tauri::command]
+fn set_playback_speed(speed: f64, state: State<AppState>) {
+    state.audio.set_playback_speed(speed);
+}
+
+#[tauri::command]
+fn set_equalizer(eq: EqualizerSettings, state: State<AppState>) {
+    state.audio.set_equalizer(eq.clone());
+    let mut settings = library::load_app_settings();
+    settings.eq = eq;
+    let _ = library::save_app_settings(&settings);
+}
+
+#[tauri::command]
+fn set_audio_device(device_id: String, state: State<AppState>) {
+    state.audio.set_audio_device(&device_id);
+    let mut settings = library::load_app_settings();
+    settings.audio_device = device_id;
+    let _ = library::save_app_settings(&settings);
+}
+
+#[tauri::command]
+fn get_playback_state(state: State<AppState>) -> PlaybackState {
+    state.audio.state.lock().clone()
+}
+
+#[tauri::command]
+fn set_mpris_playback_options(shuffle: bool, repeat_mode: String, state: State<AppState>) {
+    state.mpris.set_playback_options(shuffle, &repeat_mode);
+}
+
+// ---------- Last.fm ----------
+
+#[tauri::command]
+fn lastfm_get_status() -> LastFmStatus {
+    lastfm::get_status()
+}
+
+#[tauri::command]
+async fn lastfm_start_browser_auth(
+    api_key: String,
+    api_secret: String,
+) -> Result<LastFmAuthToken, String> {
+    lastfm::start_browser_auth(&api_key, &api_secret).await
+}
+
+#[tauri::command]
+async fn lastfm_complete_browser_auth(
+    api_key: String,
+    api_secret: String,
+    token: String,
+) -> Result<LastFmStatus, String> {
+    lastfm::complete_browser_auth(&api_key, &api_secret, &token).await
+}
+
+#[tauri::command]
+async fn lastfm_login_mobile(
+    api_key: String,
+    api_secret: String,
+    username: String,
+    password: String,
+) -> Result<LastFmStatus, String> {
+    lastfm::login_mobile_session(&api_key, &api_secret, &username, &password).await
+}
+
+#[tauri::command]
+fn lastfm_disconnect() -> Result<LastFmStatus, String> {
+    lastfm::disconnect()
+}
+
+#[tauri::command]
+async fn lastfm_now_playing(
+    artist: String,
+    track: String,
+    album: String,
+    album_artist: String,
+    duration_secs: u64,
+) -> Result<(), String> {
+    lastfm::update_now_playing(&artist, &track, &album, &album_artist, duration_secs).await
+}
+
+#[tauri::command]
+async fn lastfm_scrobble(
+    artist: String,
+    track: String,
+    album: String,
+    album_artist: String,
+    duration_secs: u64,
+    timestamp: i64,
+) -> Result<bool, String> {
+    lastfm::scrobble_track(
+        &artist,
+        &track,
+        &album,
+        &album_artist,
+        duration_secs,
+        timestamp,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn lastfm_flush_pending() -> Result<u32, String> {
+    lastfm::flush_pending_scrobbles().await
+}
+
+#[tauri::command]
+async fn lastfm_set_love(artist: String, track: String, loved: bool) -> Result<(), String> {
+    lastfm::set_track_love(&artist, &track, loved).await
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let settings = library::load_app_settings();
+    let audio = Arc::new(AudioEngine::new());
+    audio.apply_initial_settings(
+        settings.bit_perfect,
+        settings.pipewire_auto_rate,
+        &settings.audio_device,
+        settings.volume,
+        &settings.replaygain_mode,
+        settings.gapless,
+        settings.eq,
+    );
+
+    let mpris = MprisHandle::new();
+    audio.set_mpris(mpris.clone());
+
+    let audio_for_setup = audio.clone();
+    let mpris_for_setup = mpris.clone();
+    let audio_for_exit = audio.clone();
+    let mpris_for_exit = mpris.clone();
+
+    let app = tauri::Builder::default()
+        .manage(AppState {
+            audio: audio.clone(),
+            mpris: mpris.clone(),
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            audio_for_setup.spawn_observer(handle.clone());
+            mpris_for_setup.start(audio_for_setup, handle);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            pick_music_folder,
+            get_library,
+            scan_library,
+            get_track_technical_info,
+            toggle_favorite,
+            record_play,
+            get_playlists,
+            create_playlist,
+            rename_playlist,
+            delete_playlist,
+            add_tracks_to_playlist,
+            remove_track_from_playlist,
+            get_lyrics,
+            fetch_online_lyrics,
+            save_lyrics_offset,
+            get_audio_devices,
+            get_pipewire_status,
+            install_pipewire_bitperfect,
+            play_track,
+            set_next_track,
+            toggle_pause,
+            stop_playback,
+            seek_to,
+            set_volume,
+            toggle_mute,
+            set_bit_perfect,
+            set_pipewire_auto_rate,
+            set_gapless,
+            set_replaygain,
+            set_playback_speed,
+            set_equalizer,
+            set_audio_device,
+            get_playback_state,
+            set_mpris_playback_options,
+            lastfm_get_status,
+            lastfm_start_browser_auth,
+            lastfm_complete_browser_auth,
+            lastfm_login_mobile,
+            lastfm_disconnect,
+            lastfm_now_playing,
+            lastfm_scrobble,
+            lastfm_flush_pending,
+            lastfm_set_love,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building ArchiveTune");
+
+    app.run(move |app_handle, event| {
+        if let RunEvent::Exit = event {
+            mpris_for_exit.shutdown();
+            audio_for_exit.shutdown();
+            let _ = app_handle.state::<AppState>();
+        }
+    });
+}
