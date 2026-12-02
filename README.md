@@ -69,3 +69,4 @@ cargo test
 ## License
 
 See [LICENSE](LICENSE).
+# LinuxHi-resPlayer
