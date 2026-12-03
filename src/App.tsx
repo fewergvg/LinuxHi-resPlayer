@@ -115,6 +115,15 @@ const DEFAULT_SETTINGS: AppSettings = {
     syncLove: true,
     scrobblePercent: 50,
   },
+  gemini: {
+    enabled: true,
+    apiKey: "",
+    model: "gemini-4-hydrogen",
+    targetLanguage: "English",
+    showRomanization: true,
+    showTranslation: true,
+    autoGenerate: true,
+  },
 };
 
 export default function App() {
@@ -142,6 +151,7 @@ export default function App() {
 
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
   const [loadingLyrics, setLoadingLyrics] = useState(false);
+  const [aiLyricsLoading, setAiLyricsLoading] = useState(false);
   const [lyricsOffsetMs, setLyricsOffsetMs] = useState(0);
 
   const [queueOpen, setQueueOpen] = useState(false);
@@ -163,6 +173,8 @@ export default function App() {
   const scrobbleStateRef = useRef<{ path: string; startedAt: number; scrobbled: boolean } | null>(
     null
   );
+  const activeTrackPathRef = useRef<string | null>(null);
+  const aiRequestedKeyRef = useRef<string | null>(null);
   tracksRef.current = tracks;
   queueRef.current = queue;
   queueIdxRef.current = queueIdx;
@@ -170,6 +182,7 @@ export default function App() {
   repeatRef.current = repeatMode;
   playbackRef.current = playback;
   settingsRef.current = settings;
+  activeTrackPathRef.current = currentTrack?.path ?? null;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -604,6 +617,100 @@ export default function App() {
     };
   }, [currentTrack?.path, settings.preferWordLyrics, settings.lrclibFallback, settings.autoSaveLrc]);
 
+  const handleGenerateAiLyrics = useCallback(
+    async (force = false) => {
+      if (!currentTrack || !lyrics?.synced || lyrics.lines.length === 0) return;
+      if (!settings.gemini?.apiKey?.trim()) {
+        showToast("Add your Gemini API key in Settings -> AI Lyrics (Gemini)");
+        return;
+      }
+      const targetPath = currentTrack.path;
+      const key = `${targetPath}::${lyrics.source}::${settings.gemini.targetLanguage}::${settings.gemini.model}`;
+      aiRequestedKeyRef.current = key;
+      setAiLyricsLoading(true);
+      try {
+        const annotated = await invoke<LyricsPayload>("gemini_annotate_lyrics", {
+          payload: lyrics,
+          title: currentTrack.title,
+          artist: currentTrack.artist,
+          force,
+        });
+        if (activeTrackPathRef.current === targetPath) {
+          setLyrics(annotated);
+          showToast(`AI romanization & translation ready (${settings.gemini.targetLanguage})`);
+        }
+      } catch (e) {
+        if (activeTrackPathRef.current === targetPath) {
+          showToast(`Gemini lyrics error: ${e}`);
+        }
+      } finally {
+        if (activeTrackPathRef.current === targetPath) {
+          setAiLyricsLoading(false);
+        }
+      }
+    },
+    [
+      currentTrack,
+      lyrics,
+      settings.gemini?.apiKey,
+      settings.gemini?.targetLanguage,
+      settings.gemini?.model,
+      showToast,
+    ]
+  );
+
+  // Auto-generate Gemini romanization & translation when enabled & API key is set
+  useEffect(() => {
+    if (!currentTrack || !lyrics?.synced || lyrics.lines.length === 0) return;
+    if (!settings.gemini?.enabled || !settings.gemini?.autoGenerate) return;
+    if (!settings.gemini?.apiKey?.trim()) return;
+    if (loadingLyrics) return;
+
+    const reqKey = `${currentTrack.path}::${lyrics.source}::${settings.gemini.targetLanguage}::${settings.gemini.model}`;
+    if (aiRequestedKeyRef.current === reqKey) return;
+
+    let cancelled = false;
+    const targetPath = currentTrack.path;
+    const timerId = window.setTimeout(async () => {
+      if (cancelled || activeTrackPathRef.current !== targetPath) return;
+      aiRequestedKeyRef.current = reqKey;
+      setAiLyricsLoading(true);
+      try {
+        const annotated = await invoke<LyricsPayload>("gemini_annotate_lyrics", {
+          payload: lyrics,
+          title: currentTrack.title,
+          artist: currentTrack.artist,
+          force: false,
+        });
+        if (!cancelled && activeTrackPathRef.current === targetPath) {
+          setLyrics(annotated);
+        }
+      } catch {
+        // Silent fallback on auto-run; manual AI button surfaces detailed errors
+      } finally {
+        if (!cancelled && activeTrackPathRef.current === targetPath) {
+          setAiLyricsLoading(false);
+        }
+      }
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+    };
+  }, [
+    currentTrack?.path,
+    lyrics?.source,
+    lyrics?.synced,
+    lyrics?.lines.length,
+    loadingLyrics,
+    settings.gemini?.enabled,
+    settings.gemini?.autoGenerate,
+    settings.gemini?.apiKey,
+    settings.gemini?.targetLanguage,
+    settings.gemini?.model,
+  ]);
+
   // Sleep timer countdown
   useEffect(() => {
     if (sleepRemainingSec === null) return;
@@ -948,6 +1055,15 @@ export default function App() {
             onOpenTrackInfo={setInspectTrack}
             onOffsetChange={handleLyricsOffsetChange}
             onFetchOnlineLyrics={handleFetchOnlineLyrics}
+            aiLyricsLoading={aiLyricsLoading}
+            showRomanization={Boolean(
+              settings.gemini?.enabled && settings.gemini?.showRomanization
+            )}
+            showTranslation={Boolean(
+              settings.gemini?.enabled && settings.gemini?.showTranslation
+            )}
+            hasGeminiKey={Boolean(settings.gemini?.apiKey?.trim())}
+            onGenerateAiLyrics={handleGenerateAiLyrics}
             onToggleLyricsAlign={() =>
               handleUpdateSettings({
                 ...settings,

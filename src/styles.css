@@ -1361,6 +1361,37 @@ code {
   will-change: clip-path;
 }
 
+.lyric-line-main {
+  display: block;
+}
+
+.lyric-sub {
+  display: block;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.005em;
+}
+
+.lyric-romaji {
+  font-size: max(12px, 0.48em);
+  margin-top: 3px;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.lyric-translation {
+  font-size: max(12.5px, 0.54em);
+  margin-top: 2px;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+[data-theme="light"] .lyric-romaji {
+  color: rgba(21, 23, 38, 0.58);
+}
+
+[data-theme="light"] .lyric-translation {
+  color: rgba(21, 23, 38, 0.74);
+}
+
 .lyrics-plain {
   white-space: pre-wrap;
   font-family: inherit;

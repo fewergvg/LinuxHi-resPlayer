@@ -633,6 +633,8 @@ pub fn parse_krc(content: &str, source: &str) -> LyricsPayload {
             words,
             is_background: false,
             agent: None,
+            romanization: None,
+            translation: None,
         });
     }
 
@@ -857,6 +859,8 @@ pub fn parse_ttml(content: &str, source: &str) -> LyricsPayload {
             words,
             is_background: is_bg,
             agent,
+            romanization: None,
+            translation: None,
         });
     }
 
@@ -984,6 +988,8 @@ pub fn parse_lrc(content: &str, source: &str) -> LyricsPayload {
                     words: words.clone(),
                     is_background: false,
                     agent: None,
+                    romanization: None,
+                    translation: None,
                 });
             }
         } else if !cursor.is_empty() && !line.starts_with('[') {

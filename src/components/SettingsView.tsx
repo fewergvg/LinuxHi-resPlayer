@@ -10,10 +10,13 @@ import {
 import {
   CheckCircle2,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderOpen,
   FolderPlus,
   FolderSync,
   Keyboard,
+  Languages,
   LogOut,
   Moon,
   Palette,
@@ -58,10 +61,20 @@ export function SettingsView({
   const [lfmBusy, setLfmBusy] = useState(false);
   const [lfmMsg, setLfmMsg] = useState<{ text: string; isError?: boolean } | null>(null);
 
+  // Gemini AI Lyrics state
+  const [geminiKeyInput, setGeminiKeyInput] = useState(settings.gemini?.apiKey || "");
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [geminiBusy, setGeminiBusy] = useState(false);
+  const [geminiMsg, setGeminiMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+
   useEffect(() => {
     setApiKey(settings.lastfm?.apiKey || "");
     setApiSecret(settings.lastfm?.apiSecret || "");
   }, [settings.lastfm?.apiKey, settings.lastfm?.apiSecret]);
+
+  useEffect(() => {
+    setGeminiKeyInput(settings.gemini?.apiKey || "");
+  }, [settings.gemini?.apiKey]);
 
   useEffect(() => {
     invoke<LastFmStatus>("lastfm_get_status")
@@ -205,6 +218,57 @@ export function SettingsView({
 
   const isLfmConnected = Boolean(lfmStatus?.connected || settings.lastfm?.sessionKey);
   const pendingCount = lfmStatus?.pendingScrobbles ?? 0;
+
+  const geminiCfg = settings.gemini || {
+    enabled: true,
+    apiKey: "",
+    model: "gemini-4-hydrogen",
+    targetLanguage: "English",
+    showRomanization: true,
+    showTranslation: true,
+    autoGenerate: true,
+  };
+  const hasGeminiKey = Boolean(geminiCfg.apiKey?.trim());
+
+  const handleSaveGeminiKey = () => {
+    const cleaned = geminiKeyInput.trim();
+    onUpdateSettings({
+      ...settings,
+      gemini: { ...geminiCfg, apiKey: cleaned },
+    });
+    setGeminiMsg({
+      text: cleaned
+        ? "Gemini API key saved."
+        : "Gemini API key cleared.",
+    });
+  };
+
+  const handleTestGeminiKey = async () => {
+    const keyToTest = geminiKeyInput.trim() || geminiCfg.apiKey.trim();
+    if (!keyToTest) {
+      setGeminiMsg({ text: "Enter your Gemini API key first.", isError: true });
+      return;
+    }
+    setGeminiBusy(true);
+    setGeminiMsg(null);
+    if (keyToTest !== geminiCfg.apiKey) {
+      onUpdateSettings({
+        ...settings,
+        gemini: { ...geminiCfg, apiKey: keyToTest },
+      });
+    }
+    try {
+      const res = await invoke<string>("gemini_test_connection", {
+        apiKey: keyToTest,
+        model: geminiCfg.model || "gemini-4-hydrogen",
+      });
+      setGeminiMsg({ text: res });
+    } catch (e) {
+      setGeminiMsg({ text: String(e), isError: true });
+    } finally {
+      setGeminiBusy(false);
+    }
+  };
 
   return (
     <div className="settings-hub">
@@ -426,6 +490,215 @@ export function SettingsView({
             />
           </div>
         </div>
+      </div>
+
+      {/* AI Lyrics Romanization & Translation (Gemini) */}
+      <div className="card">
+        <div className="card-heading" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Languages size={18} color="var(--accent)" />
+            <span>AI Lyrics Translation &amp; Romanization (Gemini)</span>
+            <span className={`badge ${hasGeminiKey ? "lossless" : ""}`}>
+              {hasGeminiKey ? "Configured" : "API Key Needed"}
+            </span>
+          </div>
+        </div>
+
+        <div className="setting-row" style={{ marginTop: 12 }}>
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">Enable AI Romanization &amp; Translation</div>
+            <div className="setting-desc">
+              Generates small phonetic reading (Romaji / Pinyin / Revised Romanization) and natural translation below each synced lyric line using your Gemini API key. Cached locally in <code>~/.cache/archivetune/lyrics_ai/</code>.
+            </div>
+          </div>
+          <button
+            className={`m3-switch ${geminiCfg.enabled ? "on" : ""}`}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                gemini: { ...geminiCfg, enabled: !geminiCfg.enabled },
+              })
+            }
+          >
+            <span className="m3-switch-thumb" />
+          </button>
+        </div>
+
+        <div className="divider" />
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 8 }}>
+          <div className="track-sub" style={{ whiteSpace: "normal" }}>
+            Get a Gemini API key from Google AI Studio and paste it below.
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              className="lastfm-input"
+              style={{ flex: 1, minWidth: 240 }}
+              type={showGeminiKey ? "text" : "password"}
+              placeholder="Gemini API Key (AIza...)"
+              value={geminiKeyInput}
+              onChange={(e) => setGeminiKeyInput(e.target.value)}
+            />
+            <button
+              type="button"
+              className="icon-btn"
+              title={showGeminiKey ? "Hide API key" : "Show API key"}
+              onClick={() => setShowGeminiKey((v) => !v)}
+            >
+              {showGeminiKey ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+            <button
+              type="button"
+              className="pill-btn primary"
+              onClick={handleSaveGeminiKey}
+            >
+              Save Key
+            </button>
+            <button
+              type="button"
+              className="pill-btn"
+              disabled={geminiBusy || !(geminiKeyInput.trim() || hasGeminiKey)}
+              onClick={handleTestGeminiKey}
+            >
+              {geminiBusy ? "Testing..." : "Test Key"}
+            </button>
+          </div>
+        </div>
+
+        <div className="divider" style={{ marginTop: 14 }} />
+
+        <div className="lastfm-form-grid" style={{ marginTop: 10 }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <span className="setting-title" style={{ fontSize: 13 }}>Gemini Model</span>
+            <select
+              className="lastfm-input"
+              value={geminiCfg.model}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  gemini: { ...geminiCfg, model: e.target.value },
+                })
+              }
+            >
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Lowest Demand / Fastest)</option>
+              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Ultra-Fast Lite)</option>
+              <option value="gemma-4-26b-a4b-it">gemma-4-26b-a4b-it (Gemma 4 MoE — Low Demand)</option>
+              <option value="gemma-4-31b-it">gemma-4-31b-it (Gemma 4 Dense 31B — Low Demand)</option>
+              <option value="gemini-3.6-flash">gemini-3.6-flash (Stable Flash 3.6)</option>
+              <option value="gemini-3.7-flash">gemini-3.7-flash (Stable Flash 3.7)</option>
+              <option value="gemini-3.8-flash">gemini-3.8-flash (Flash 3.8)</option>
+              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Gemini 4 Balanced)</option>
+              <option value="gemini-4-argon">gemini-4-argon (Gemini 4 Argon)</option>
+              <option value="gemini-4-neon">gemini-4-neon (Gemini 4 Highest Quality)</option>
+            </select>
+          </label>
+
+          <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <span className="setting-title" style={{ fontSize: 13 }}>Translation Language</span>
+            <select
+              className="lastfm-input"
+              value={geminiCfg.targetLanguage}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  gemini: { ...geminiCfg, targetLanguage: e.target.value },
+                })
+              }
+            >
+              {[
+                "English",
+                "Thai",
+                "Japanese",
+                "Korean",
+                "Chinese (Simplified)",
+                "Chinese (Traditional)",
+                "Spanish",
+                "French",
+                "German",
+                "Vietnamese",
+                "Indonesian",
+                "Russian",
+                "Portuguese",
+              ].map((lang) => (
+                <option key={lang} value={lang}>
+                  {lang}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="divider" style={{ marginTop: 14 }} />
+
+        <div className="setting-row">
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">Show Romanization Under Lyrics</div>
+            <div className="setting-desc">
+              Displays small phonetic transcription under non-Latin lyrics (Japanese, Korean, Chinese, Thai, etc.).
+            </div>
+          </div>
+          <button
+            className={`m3-switch ${geminiCfg.showRomanization ? "on" : ""}`}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                gemini: { ...geminiCfg, showRomanization: !geminiCfg.showRomanization },
+              })
+            }
+          >
+            <span className="m3-switch-thumb" />
+          </button>
+        </div>
+
+        <div className="divider" />
+
+        <div className="setting-row">
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">Show Translation Under Lyrics</div>
+            <div className="setting-desc">
+              Displays concise translation under lyrics in your chosen target language.
+            </div>
+          </div>
+          <button
+            className={`m3-switch ${geminiCfg.showTranslation ? "on" : ""}`}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                gemini: { ...geminiCfg, showTranslation: !geminiCfg.showTranslation },
+              })
+            }
+          >
+            <span className="m3-switch-thumb" />
+          </button>
+        </div>
+
+        <div className="divider" />
+
+        <div className="setting-row">
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">Auto-Generate When Lyrics Load</div>
+            <div className="setting-desc">
+              Automatically annotates synced lyrics once per song using your saved Gemini API key (or trigger manually from the Lyrics header).
+            </div>
+          </div>
+          <button
+            className={`m3-switch ${geminiCfg.autoGenerate ? "on" : ""}`}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                gemini: { ...geminiCfg, autoGenerate: !geminiCfg.autoGenerate },
+              })
+            }
+          >
+            <span className="m3-switch-thumb" />
+          </button>
+        </div>
+
+        {geminiMsg && (
+          <div className={`lastfm-status-msg ${geminiMsg.isError ? "error" : ""}`}>
+            {geminiMsg.text}
+          </div>
+        )}
       </div>
 
       {/* Last.fm Scrobbling */}

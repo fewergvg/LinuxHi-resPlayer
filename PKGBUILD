@@ -1,7 +1,7 @@
 # Maintainer: ArchiveTune Linux
 # Build safely with: BUILDDIR=/tmp/archivetune-makepkg makepkg -f
 pkgname=archivetune-linux
-pkgver=0.2.2
+pkgver=0.2.4
 pkgrel=1
 pkgdesc="Bit-perfect local FLAC music player with synced lyrics and DAC engine for Arch Linux, inspired by ArchiveTune"
 arch=('x86_64')

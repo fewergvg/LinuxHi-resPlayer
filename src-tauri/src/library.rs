@@ -59,6 +59,13 @@ pub fn lyrics_cache_dir() -> PathBuf {
         .join("lyrics")
 }
 
+pub fn lyrics_ai_cache_dir() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("archivetune")
+        .join("lyrics_ai")
+}
+
 pub fn db_path() -> PathBuf {
     data_dir().join("library.db")
 }

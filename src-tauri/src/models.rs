@@ -91,6 +91,10 @@ pub struct LyricLine {
     pub is_background: bool,
     #[serde(default)]
     pub agent: Option<String>,
+    #[serde(default)]
+    pub romanization: Option<String>,
+    #[serde(default)]
+    pub translation: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -278,6 +282,42 @@ pub struct LastFmStatus {
     pub pending_scrobbles: u32,
 }
 
+fn default_gemini_model() -> String {
+    "gemini-4-hydrogen".to_string()
+}
+
+fn default_target_language() -> String {
+    "English".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GeminiLyricsSettings {
+    pub enabled: bool,
+    pub api_key: String,
+    #[serde(default = "default_gemini_model")]
+    pub model: String,
+    #[serde(default = "default_target_language")]
+    pub target_language: String,
+    pub show_romanization: bool,
+    pub show_translation: bool,
+    pub auto_generate: bool,
+}
+
+impl Default for GeminiLyricsSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            api_key: String::new(),
+            model: default_gemini_model(),
+            target_language: default_target_language(),
+            show_romanization: true,
+            show_translation: true,
+            auto_generate: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -299,6 +339,8 @@ pub struct AppSettings {
     pub lyrics_center_align: bool,
     #[serde(default)]
     pub lastfm: LastFmSettings,
+    #[serde(default)]
+    pub gemini: GeminiLyricsSettings,
 }
 
 impl Default for AppSettings {
@@ -328,6 +370,7 @@ impl Default for AppSettings {
             lyrics_font_size: 24,
             lyrics_center_align: false,
             lastfm: LastFmSettings::default(),
+            gemini: GeminiLyricsSettings::default(),
         }
     }
 }

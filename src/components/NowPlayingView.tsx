@@ -47,6 +47,11 @@ interface Props {
   onOpenTrackInfo: (t: Track) => void;
   onOffsetChange: (ms: number) => void;
   onFetchOnlineLyrics: () => void;
+  aiLyricsLoading: boolean;
+  showRomanization: boolean;
+  showTranslation: boolean;
+  hasGeminiKey: boolean;
+  onGenerateAiLyrics: (force?: boolean) => void;
   onToggleLyricsAlign: () => void;
   onSetSleepTimer: (minutes: number | null) => void;
 }
@@ -76,6 +81,11 @@ export function NowPlayingView({
   onOpenTrackInfo,
   onOffsetChange,
   onFetchOnlineLyrics,
+  aiLyricsLoading,
+  showRomanization,
+  showTranslation,
+  hasGeminiKey,
+  onGenerateAiLyrics,
   onToggleLyricsAlign,
   onSetSleepTimer,
 }: Props) {
@@ -337,6 +347,10 @@ export function NowPlayingView({
           track={track}
           lyrics={lyrics}
           loadingLyrics={loadingLyrics}
+          aiLyricsLoading={aiLyricsLoading}
+          showRomanization={showRomanization}
+          showTranslation={showTranslation}
+          hasGeminiKey={hasGeminiKey}
           positionMs={playback.positionMs}
           isPlaying={isPlayingActive}
           playbackSpeed={playback.playbackSpeed}
@@ -346,6 +360,7 @@ export function NowPlayingView({
           onOffsetChange={onOffsetChange}
           onSeek={onSeek}
           onFetchOnline={onFetchOnlineLyrics}
+          onGenerateAiLyrics={onGenerateAiLyrics}
           onToggleAlign={onToggleLyricsAlign}
         />
       </div>

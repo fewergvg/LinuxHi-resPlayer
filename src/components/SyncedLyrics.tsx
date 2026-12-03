@@ -4,6 +4,7 @@ import {
   AlignCenter,
   AlignLeft,
   CloudDownload,
+  Languages,
   Minus,
   Music2,
   Plus,
@@ -15,6 +16,10 @@ interface Props {
   track: Track | null;
   lyrics: LyricsPayload | null;
   loadingLyrics: boolean;
+  aiLyricsLoading: boolean;
+  showRomanization: boolean;
+  showTranslation: boolean;
+  hasGeminiKey: boolean;
   positionMs: number;
   isPlaying: boolean;
   playbackSpeed?: number;
@@ -24,6 +29,7 @@ interface Props {
   onOffsetChange: (next: number) => void;
   onSeek: (ms: number) => void;
   onFetchOnline: () => void;
+  onGenerateAiLyrics: (force?: boolean) => void;
   onToggleAlign: () => void;
 }
 
@@ -50,6 +56,10 @@ export function SyncedLyrics({
   track,
   lyrics,
   loadingLyrics,
+  aiLyricsLoading,
+  showRomanization,
+  showTranslation,
+  hasGeminiKey,
   positionMs,
   isPlaying,
   playbackSpeed = 1.0,
@@ -59,6 +69,7 @@ export function SyncedLyrics({
   onOffsetChange,
   onSeek,
   onFetchOnline,
+  onGenerateAiLyrics,
   onToggleAlign,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -238,6 +249,9 @@ export function SyncedLyrics({
   };
 
   const hasLyricsContent = Boolean(lyrics && (lyrics.synced || lyrics.rawText.trim().length > 0));
+  const hasAiAnnotations = Boolean(
+    lyrics?.lines.some((l) => l.romanization || l.translation)
+  );
   const initialEffectivePos = Math.max(0, lastPosRef.current + offsetMs);
 
   return (
@@ -289,6 +303,24 @@ export function SyncedLyrics({
                 <Plus size={14} />
               </button>
             </>
+          )}
+
+          {track && lyrics?.synced && lyrics.lines.length > 0 && (
+            <button
+              className={`pill-btn sm ${hasAiAnnotations ? "active" : ""}`}
+              title={
+                hasGeminiKey
+                  ? hasAiAnnotations
+                    ? "Regenerate AI romanization & translation (Gemini)"
+                    : "Generate AI romanization & translation (Gemini)"
+                  : "Configure Gemini API key in Settings to generate romanization & translation"
+              }
+              onClick={() => onGenerateAiLyrics(hasAiAnnotations)}
+              disabled={aiLyricsLoading}
+            >
+              <Languages size={13} className={aiLyricsLoading ? "spin" : ""} />
+              {aiLyricsLoading ? "AI..." : hasAiAnnotations ? "AI ✓" : "AI Translate"}
+            </button>
           )}
 
           {track && (
@@ -357,39 +389,47 @@ export function SyncedLyrics({
                   } ${line.isBackground ? "bg-vocal" : ""}`}
                   onClick={() => seekAndSnap(line.timeMs - offsetMs)}
                 >
-                  {isActive && line.words.length > 0
-                    ? line.words.map((w, wi) => {
-                        const initialPct = computeWordPct(w, initialEffectivePos);
-                        const initialUnfill = Math.min(100, Math.max(0, 100 - initialPct));
+                  <div className="lyric-line-main">
+                    {isActive && line.words.length > 0
+                      ? line.words.map((w, wi) => {
+                          const initialPct = computeWordPct(w, initialEffectivePos);
+                          const initialUnfill = Math.min(100, Math.max(0, 100 - initialPct));
 
-                        return (
-                          <span
-                            key={wi}
-                            className="lyric-word"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              seekAndSnap(w.timeMs - offsetMs);
-                            }}
-                          >
-                            <span className="lyric-word-base">{w.text}</span>
+                          return (
                             <span
-                              aria-hidden="true"
-                              ref={(el) => {
-                                wordFillRefs.current[wi] = el;
+                              key={wi}
+                              className="lyric-word"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                seekAndSnap(w.timeMs - offsetMs);
                               }}
-                              className="lyric-word-fill"
-                              style={
-                                {
-                                  "--unfill": `${initialUnfill.toFixed(2)}%`,
-                                } as React.CSSProperties
-                              }
                             >
-                              {w.text}
+                              <span className="lyric-word-base">{w.text}</span>
+                              <span
+                                aria-hidden="true"
+                                ref={(el) => {
+                                  wordFillRefs.current[wi] = el;
+                                }}
+                                className="lyric-word-fill"
+                                style={
+                                  {
+                                    "--unfill": `${initialUnfill.toFixed(2)}%`,
+                                  } as React.CSSProperties
+                                }
+                              >
+                                {w.text}
+                              </span>
                             </span>
-                          </span>
-                        );
-                      })
-                    : line.text || "♪ ♪ ♪"}
+                          );
+                        })
+                      : line.text || "♪ ♪ ♪"}
+                  </div>
+                  {showRomanization && line.romanization && (
+                    <div className="lyric-sub lyric-romaji">{line.romanization}</div>
+                  )}
+                  {showTranslation && line.translation && (
+                    <div className="lyric-sub lyric-translation">{line.translation}</div>
+                  )}
                 </div>
               );
             })}

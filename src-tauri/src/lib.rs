@@ -1,4 +1,5 @@
 mod audio;
+mod gemini;
 mod lastfm;
 mod library;
 mod lyrics;
@@ -164,16 +165,23 @@ fn remove_track_from_playlist(playlist_id: i64, path: String) -> Result<(), Stri
 
 #[tauri::command]
 async fn get_lyrics(path: String) -> LyricsPayload {
-    tokio::task::spawn_blocking(move || lyrics::load_lyrics_for_track(&path))
-        .await
-        .unwrap_or(LyricsPayload {
-            synced: false,
-            word_synced: false,
-            source: "None".to_string(),
-            lines: vec![],
-            raw_text: String::new(),
-            offset_ms: 0,
-        })
+    tokio::task::spawn_blocking(move || {
+        let mut payload = lyrics::load_lyrics_for_track(&path);
+        let settings = library::load_app_settings();
+        if settings.gemini.enabled && payload.synced && !payload.lines.is_empty() {
+            gemini::hydrate_cached_annotations(&mut payload, &settings.gemini.target_language);
+        }
+        payload
+    })
+    .await
+    .unwrap_or(LyricsPayload {
+        synced: false,
+        word_synced: false,
+        source: "None".to_string(),
+        lines: vec![],
+        raw_text: String::new(),
+        offset_ms: 0,
+    })
 }
 
 #[tauri::command]
@@ -187,7 +195,7 @@ async fn fetch_online_lyrics(
     prefer_word_lyrics: Option<bool>,
     keep_existing_if_no_word: Option<bool>,
 ) -> Result<LyricsPayload, String> {
-    lyrics::fetch_online_lyrics(
+    let mut payload = lyrics::fetch_online_lyrics(
         &path,
         &title,
         &artist,
@@ -197,7 +205,28 @@ async fn fetch_online_lyrics(
         prefer_word_lyrics.unwrap_or(true),
         keep_existing_if_no_word.unwrap_or(false),
     )
-    .await
+    .await?;
+
+    let settings = library::load_app_settings();
+    if settings.gemini.enabled && payload.synced && !payload.lines.is_empty() {
+        gemini::hydrate_cached_annotations(&mut payload, &settings.gemini.target_language);
+    }
+    Ok(payload)
+}
+
+#[tauri::command]
+async fn gemini_annotate_lyrics(
+    payload: LyricsPayload,
+    title: String,
+    artist: String,
+    force: Option<bool>,
+) -> Result<LyricsPayload, String> {
+    gemini::annotate_lyrics(payload, &title, &artist, force.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn gemini_test_connection(api_key: String, model: String) -> Result<String, String> {
+    gemini::test_connection(&api_key, &model).await
 }
 
 #[tauri::command]
@@ -485,6 +514,8 @@ pub fn run() {
             get_lyrics,
             fetch_online_lyrics,
             save_lyrics_offset,
+            gemini_annotate_lyrics,
+            gemini_test_connection,
             get_audio_devices,
             get_pipewire_status,
             install_pipewire_bitperfect,

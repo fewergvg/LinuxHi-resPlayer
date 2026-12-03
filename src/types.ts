@@ -75,6 +75,8 @@ export interface LyricLine {
   words: LyricWord[];
   isBackground?: boolean;
   agent?: string | null;
+  romanization?: string | null;
+  translation?: string | null;
 }
 
 export interface LyricsPayload {
@@ -204,6 +206,16 @@ export interface LastFmStatus {
   pendingScrobbles: number;
 }
 
+export interface GeminiLyricsSettings {
+  enabled: boolean;
+  apiKey: string;
+  model: string;
+  targetLanguage: string;
+  showRomanization: boolean;
+  showTranslation: boolean;
+  autoGenerate: boolean;
+}
+
 export interface AppSettings {
   musicDirs: string[];
   theme: ThemeMode;
@@ -221,6 +233,7 @@ export interface AppSettings {
   lyricsFontSize: number;
   lyricsCenterAlign: boolean;
   lastfm: LastFmSettings;
+  gemini: GeminiLyricsSettings;
 }
 
 export type ThemeMode = "dark" | "amoled" | "light";
