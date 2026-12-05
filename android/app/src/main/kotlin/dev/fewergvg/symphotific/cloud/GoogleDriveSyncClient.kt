@@ -82,6 +82,12 @@ class GoogleDriveSyncClient(
         .build()
 
     private val syncMutex = Mutex()
+    private val downloadLocksGuard = Mutex()
+    private val fileDownloadLocks = HashMap<String, Mutex>()
+
+    private suspend fun lockForFile(safeId: String): Mutex = downloadLocksGuard.withLock {
+        fileDownloadLocks.getOrPut(safeId) { Mutex() }
+    }
 
     private fun audioCacheDir(): File = File(context.cacheDir, "gdrive_audio").apply { mkdirs() }
 
@@ -513,57 +519,65 @@ class GoogleDriveSyncClient(
         sizeHint: Long = 0L,
         onProgress: ((DownloadProgress) -> Unit)? = null,
     ): File = withContext(Dispatchers.IO) {
-        val dir = audioCacheDir()
         val safeId = sanitizeId(fileId)
-        val (existingMap, _, _) = scanCachedFiles()
-        val ext = File(fileName).extension.filter { it.isLetterOrDigit() }.lowercase(Locale.ROOT)
-            .ifBlank { "audio" }
-        val target = existingMap[safeId] ?: File(dir, "$safeId.$ext")
+        val fileLock = lockForFile(safeId)
+        fileLock.withLock {
+            val dir = audioCacheDir()
+            val (existingMap, _, _) = scanCachedFiles()
+            val ext = File(fileName).extension.filter { it.isLetterOrDigit() }.lowercase(Locale.ROOT)
+                .ifBlank { "audio" }
+            val target = existingMap[safeId] ?: File(dir, "$safeId.$ext")
 
-        if (target.isFile && target.length() > 0L) {
-            return@withContext target
-        }
+            if (target.isFile && target.length() > 0L) {
+                return@withLock target
+            }
 
-        val token = ensureAccessToken()
-        val url = "$DRIVE_API_BASE/files/$fileId?alt=media&supportsAllDrives=true"
-        val req = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $token")
-            .header("User-Agent", USER_AGENT)
-            .build()
+            val token = ensureAccessToken()
+            val url = "$DRIVE_API_BASE/files/$fileId?alt=media&supportsAllDrives=true"
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("User-Agent", USER_AGENT)
+                .build()
 
-        val partFile = File(dir, "$safeId.part")
-        http.newCall(req).execute().use { resp ->
-            val body = resp.body ?: error("Empty Google Drive response")
-            if (!resp.isSuccessful) error(formatGoogleError(resp.code, body.string()))
-            val total = body.contentLength().takeIf { it > 0L } ?: sizeHint
-            var downloaded = 0L
-            var lastNotify = 0L
+            val partFile = File(dir, "$safeId.part")
+            try {
+                http.newCall(req).execute().use { resp ->
+                    val body = resp.body ?: error("Empty Google Drive response")
+                    if (!resp.isSuccessful) error(formatGoogleError(resp.code, body.string()))
+                    val total = body.contentLength().takeIf { it > 0L } ?: sizeHint
+                    var downloaded = 0L
+                    var lastNotify = 0L
 
-            onProgress?.invoke(DownloadProgress(fileId, fileName, 0L, total))
-            body.byteStream().use { input ->
-                FileOutputStream(partFile).use { out ->
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read < 0) break
-                        out.write(buf, 0, read)
-                        downloaded += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastNotify >= 120L) {
-                            onProgress?.invoke(DownloadProgress(fileId, fileName, downloaded, total))
-                            lastNotify = now
+                    onProgress?.invoke(DownloadProgress(fileId, fileName, 0L, total))
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile).use { out ->
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read < 0) break
+                                out.write(buf, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastNotify >= 120L) {
+                                    onProgress?.invoke(DownloadProgress(fileId, fileName, downloaded, total))
+                                    lastNotify = now
+                                }
+                            }
                         }
                     }
+                    onProgress?.invoke(DownloadProgress(fileId, fileName, downloaded, maxOf(total, downloaded)))
                 }
-            }
-            onProgress?.invoke(DownloadProgress(fileId, fileName, downloaded, maxOf(total, downloaded)))
-        }
 
-        if (target.exists()) target.delete()
-        check(partFile.renameTo(target)) { "Failed finalizing cached audio file" }
-        pruneCacheIfNeeded(settingsStore.loadSettings().gdriveMaxCacheMb, target)
-        target
+                if (target.exists()) target.delete()
+                check(partFile.renameTo(target)) { "Failed finalizing cached audio file" }
+                pruneCacheIfNeeded(settingsStore.loadSettings().gdriveMaxCacheMb, target)
+                target
+            } catch (t: Throwable) {
+                runCatching { partFile.delete() }
+                throw t
+            }
+        }
     }
 
     suspend fun syncListeningLog(): DriveSyncResult = syncMutex.withLock {
@@ -909,6 +923,7 @@ class GoogleDriveSyncClient(
             put("autoCheckUpdates", settings.autoCheckUpdates)
             put("gdriveAutoSyncLog", settings.gdriveAutoSyncLog)
             put("gdriveMaxCacheMb", settings.gdriveMaxCacheMb)
+            put("gdrivePreloadCount", settings.gdrivePreloadCount.coerceIn(0, 10))
             put("gemini", geminiObj)
             put("spotifyCanvas", spotifyObj)
             existingRemoteJson?.optJSONObject("settings")?.optJSONObject("lastfm")?.let {
@@ -1190,7 +1205,7 @@ class GoogleDriveSyncClient(
     }
 
     companion object {
-        private const val USER_AGENT = "Symphotific-Android/0.4.1"
+        private const val USER_AGENT = "Symphotific-Android/0.4.2"
         private const val GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
         private const val GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
         private const val DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
@@ -1281,6 +1296,13 @@ class GoogleDriveSyncClient(
                     val mc = rs.optLong("gdriveMaxCacheMb", next.gdriveMaxCacheMb)
                     if (mc >= 256L) {
                         next = next.copy(gdriveMaxCacheMb = mc)
+                        changed = true
+                    }
+                }
+                if (rs.has("gdrivePreloadCount")) {
+                    val pc = rs.optInt("gdrivePreloadCount", next.gdrivePreloadCount).coerceIn(0, 10)
+                    if (pc != next.gdrivePreloadCount) {
+                        next = next.copy(gdrivePreloadCount = pc)
                         changed = true
                     }
                 }

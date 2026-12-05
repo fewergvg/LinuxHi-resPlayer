@@ -844,6 +844,15 @@ async fn gdrive_prepare_track(
 }
 
 #[tauri::command]
+async fn gdrive_preload_track(
+    file_id: String,
+    name: String,
+    size_hint: Option<u64>,
+) -> Result<Track, String> {
+    gdrive::preload_track(&file_id, &name, size_hint).await
+}
+
+#[tauri::command]
 async fn gdrive_backup_listening_log() -> Result<GDriveBackupResult, String> {
     gdrive::backup_listening_log().await
 }
@@ -1008,6 +1017,7 @@ pub fn run() {
             gdrive_list_files,
             gdrive_list_folder_audio_recursive,
             gdrive_prepare_track,
+            gdrive_preload_track,
             gdrive_backup_listening_log,
             gdrive_restore_listening_log,
             gdrive_sync_listening_log,

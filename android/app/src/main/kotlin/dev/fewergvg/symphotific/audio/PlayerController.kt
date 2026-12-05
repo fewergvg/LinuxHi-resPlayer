@@ -50,6 +50,8 @@ class PlayerController(
     private val driveClient: GoogleDriveSyncClient,
     private val usbController: UsbBitPerfectController,
     private val usbBitPerfectEnabled: () -> Boolean,
+    private val gdrivePreloadCount: () -> Int = { 1 },
+    private val onDriveCacheUpdated: () -> Unit = {},
     private val onTrackStartedForLog: (Track, UsbAudioStatus) -> Unit,
     private val onError: (String) -> Unit,
 ) {
@@ -59,6 +61,9 @@ class PlayerController(
     private var controller: MediaController? = null
     private var positionTickerJob: Job? = null
     private var playJob: Job? = null
+    private var preloadJob: Job? = null
+    @Volatile
+    private var activePreloadFileId: String? = null
 
     fun refreshUsbStatus(preferredSampleRate: Int? = _state.value.currentTrack?.sampleRate) {
         val status = usbController.probeAndApply(usbBitPerfectEnabled(), preferredSampleRate)
@@ -129,6 +134,8 @@ class PlayerController(
         _state.value = cur.copy(queue = updated)
         if (cur.currentIndex < 0) {
             playList(updated, 0)
+        } else {
+            scheduleDrivePreload()
         }
     }
 
@@ -142,6 +149,7 @@ class PlayerController(
         val mutable = cur.queue.toMutableList()
         mutable.add(insertAt, track)
         _state.value = cur.copy(queue = mutable)
+        scheduleDrivePreload()
     }
 
     fun togglePause() {
@@ -156,6 +164,7 @@ class PlayerController(
 
     fun toggleShuffle() {
         _state.value = _state.value.copy(shuffle = !_state.value.shuffle)
+        scheduleDrivePreload()
     }
 
     fun cycleRepeat() {
@@ -165,6 +174,70 @@ class PlayerController(
             else -> Player.REPEAT_MODE_OFF
         }
         _state.value = _state.value.copy(repeatMode = next)
+        scheduleDrivePreload()
+    }
+
+    fun refreshDrivePreload() {
+        scheduleDrivePreload()
+    }
+
+    private fun parseDriveFileId(track: Track): Pair<String, String>? {
+        if (!track.isDriveTrack) return null
+        val rest = track.path.removePrefix("gdrive://")
+        val slash = rest.indexOf('/')
+        val fileId = if (slash >= 0) rest.substring(0, slash) else rest
+        val fileName = if (slash >= 0) rest.substring(slash + 1) else track.title
+        if (fileId.isBlank()) return null
+        return fileId to fileName
+    }
+
+    private fun scheduleDrivePreload() {
+        preloadJob?.cancel()
+        val st = _state.value
+        val targets = selectUpcomingDriveIndices(
+            queue = st.queue,
+            currentIndex = st.currentIndex,
+            preloadCount = gdrivePreloadCount(),
+            shuffle = st.shuffle,
+            repeatMode = st.repeatMode,
+        )
+        if (targets.isEmpty()) {
+            activePreloadFileId = null
+            return
+        }
+        preloadJob = scope.launch(Dispatchers.IO) {
+            try {
+                for (targetIdx in targets) {
+                    val latest = _state.value.queue.getOrNull(targetIdx) ?: continue
+                    val parsed = parseDriveFileId(latest) ?: continue
+                    val (fileId, fileName) = parsed
+                    activePreloadFileId = fileId
+                    runCatching {
+                        val file = driveClient.prepareTrackFile(
+                            fileId = fileId,
+                            fileName = fileName,
+                            sizeHint = latest.fileSize,
+                            onProgress = null,
+                        )
+                        val resolved = probeLocalAudioMetadata(file, latest)
+                        val updatedQueue = _state.value.queue.toMutableList()
+                        var replaced = false
+                        for (i in updatedQueue.indices) {
+                            if (updatedQueue[i].path == latest.path) {
+                                updatedQueue[i] = resolved
+                                replaced = true
+                            }
+                        }
+                        if (replaced) {
+                            _state.value = _state.value.copy(queue = updatedQueue)
+                        }
+                        onDriveCacheUpdated()
+                    }
+                }
+            } finally {
+                activePreloadFileId = null
+            }
+        }
     }
 
     fun playNext(autoAdvance: Boolean = false) {
@@ -202,6 +275,11 @@ class PlayerController(
     }
 
     private fun playCurrentIndex(index: Int) {
+        val targetTrack = _state.value.queue.getOrNull(index)
+        val targetFileId = targetTrack?.let { parseDriveFileId(it)?.first }
+        if (targetFileId == null || targetFileId != activePreloadFileId) {
+            preloadJob?.cancel()
+        }
         playJob?.cancel()
         playJob = scope.launch {
             runCatching {
@@ -261,6 +339,10 @@ class PlayerController(
                     ctrl.play()
                 }
                 onTrackStartedForLog(resolved, usb)
+                if (track.isDriveTrack) {
+                    onDriveCacheUpdated()
+                }
+                scheduleDrivePreload()
             }.onFailure { e ->
                 _state.value = _state.value.copy(bufferingDrive = null)
                 onError("Playback failed: ${e.message ?: e.toString()}")
@@ -341,7 +423,39 @@ class PlayerController(
     fun release() {
         positionTickerJob?.cancel()
         playJob?.cancel()
+        preloadJob?.cancel()
         controller?.release()
         controller = null
+    }
+
+    companion object {
+        fun selectUpcomingDriveIndices(
+            queue: List<Track>,
+            currentIndex: Int,
+            preloadCount: Int,
+            shuffle: Boolean,
+            repeatMode: Int,
+        ): List<Int> {
+            val count = preloadCount.coerceIn(0, 10)
+            if (count == 0 || queue.isEmpty() || currentIndex !in queue.indices) return emptyList()
+            if (shuffle || repeatMode == Player.REPEAT_MODE_ONE) return emptyList()
+            val result = ArrayList<Int>(count)
+            val seen = HashSet<Int>().apply { add(currentIndex) }
+            for (step in 1..count) {
+                var cand = currentIndex + step
+                if (cand >= queue.size) {
+                    if (repeatMode == Player.REPEAT_MODE_ALL) {
+                        cand %= queue.size
+                    } else {
+                        break
+                    }
+                }
+                if (!seen.add(cand)) break
+                if (queue[cand].isDriveTrack) {
+                    result += cand
+                }
+            }
+            return result
+        }
     }
 }

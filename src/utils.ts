@@ -1,4 +1,4 @@
-import { Track } from "./types";
+import { RepeatMode, Track } from "./types";
 
 const LOSSLESS_SET = new Set(["FLAC", "WAV", "AIFF", "AIF", "ALAC", "WV", "APE", "DSF", "DFF"]);
 
@@ -198,4 +198,38 @@ export function isSameTrackOrDriveItem(
   const idx = activePath.lastIndexOf("/");
   const base = idx >= 0 ? activePath.slice(idx + 1) : activePath;
   return base.startsWith(`${safeId}.`);
+}
+
+export function selectUpcomingDriveIndices(
+  queue: Track[],
+  currentIndex: number,
+  preloadCount: number,
+  shuffle: boolean,
+  repeatMode: RepeatMode
+): number[] {
+  const count = Math.max(0, Math.min(10, Math.floor(preloadCount)));
+  if (count === 0 || queue.length === 0 || currentIndex < 0 || currentIndex >= queue.length) {
+    return [];
+  }
+  if (shuffle || repeatMode === "one") {
+    return [];
+  }
+  const indices: number[] = [];
+  const seen = new Set<number>([currentIndex]);
+  for (let step = 1; step <= count; step++) {
+    let cand = currentIndex + step;
+    if (cand >= queue.length) {
+      if (repeatMode === "all") {
+        cand = cand % queue.length;
+      } else {
+        break;
+      }
+    }
+    if (seen.has(cand)) break;
+    seen.add(cand);
+    if (queue[cand]?.path.startsWith("gdrive://")) {
+      indices.push(cand);
+    }
+  }
+  return indices;
 }

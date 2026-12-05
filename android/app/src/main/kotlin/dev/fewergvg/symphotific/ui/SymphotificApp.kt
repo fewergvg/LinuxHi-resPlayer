@@ -152,6 +152,7 @@ import java.util.Date
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private enum class SymphoTab(val label: String) {
@@ -2213,6 +2214,33 @@ private fun SettingsScreen(
                         onCheckedChange = { onUpdateSettings(settings.copy(gdriveAutoSyncLog = it)) },
                     )
                 }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                val preloadCount = settings.gdrivePreloadCount.coerceIn(0, 10)
+                Text(
+                    text = if (preloadCount == 0) {
+                        "Preload Next Drive Tracks: Off"
+                    } else {
+                        "Preload Next Drive Tracks: $preloadCount track${if (preloadCount == 1) "" else "s"}"
+                    },
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    "Automatically downloads upcoming Google Drive queue tracks in the background for instant transitions.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Slider(
+                    value = preloadCount.toFloat(),
+                    onValueChange = { raw ->
+                        val next = raw.roundToInt().coerceIn(0, 10)
+                        if (next != settings.gdrivePreloadCount) {
+                            onUpdateSettings(settings.copy(gdrivePreloadCount = next))
+                        }
+                    },
+                    valueRange = 0f..10f,
+                    steps = 9,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
 

@@ -561,7 +561,7 @@ export function SettingsView({
           <div style={{ flex: 1 }}>
             <div className="setting-title">Prefer Word-by-Word Synced Lyrics</div>
             <div className="setting-desc">
-              Automatically upgrades line-synced tracks to syllable/word-by-word karaoke lyrics via Apple Music TTML (BetterLyrics) and KuGou KRC when available.
+              Automatically upgrades line-synced tracks to syllable/word-by-word karaoke lyrics via <code>lrc.red</code> (primary), Apple Music TTML (BetterLyrics), and KuGou KRC when available.
             </div>
           </div>
           <button
@@ -581,9 +581,9 @@ export function SettingsView({
 
         <div className="setting-row">
           <div style={{ flex: 1 }}>
-            <div className="setting-title">Online Lyrics Fallback (TTML / KRC / LRCLIB)</div>
+            <div className="setting-title">Online Lyrics Providers (lrc.red / TTML / KRC / LRCLIB)</div>
             <div className="setting-desc">
-              Automatically fetch synced lyrics online when a track has no embedded tags or sidecar <code>.ttml</code> / <code>.lrc</code> file.
+              Automatically fetch synced lyrics online from <strong>lrc.red</strong> (primary) and fallback providers when a track has no embedded tags or sidecar <code>.ttml</code> / <code>.lrc</code> file.
             </div>
           </div>
           <button
@@ -1175,6 +1175,42 @@ export function SettingsView({
             />
           </div>
         </div>
+
+        <div className="divider" />
+
+        <div className="setting-row">
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">
+              Preload Next Google Drive Tracks (
+              {(settings.gdrive?.preloadCount ?? 1) === 0
+                ? "Off"
+                : `${settings.gdrive?.preloadCount ?? 1} track${(settings.gdrive?.preloadCount ?? 1) === 1 ? "" : "s"}`}
+              )
+            </div>
+            <div className="setting-desc">
+              Automatically pre-downloads upcoming Google Drive queue tracks in the background for instant, gapless transitions (synced across devices).
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, width: 200 }}>
+            <input
+              type="range"
+              className="m3-slider"
+              min={0}
+              max={10}
+              step={1}
+              value={settings.gdrive?.preloadCount ?? 1}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  gdrive: {
+                    ...settings.gdrive,
+                    preloadCount: Number(e.target.value),
+                  },
+                })
+              }
+            />
+          </div>
+        </div>
       </div>
 
       {/* Last.fm Scrobbling */}
@@ -1474,7 +1510,7 @@ export function SettingsView({
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Info size={18} color="var(--accent)" />
             <span>About &amp; Updates — Symphotific</span>
-            <span className="badge accent">v0.4.1</span>
+            <span className="badge accent">v0.4.2</span>
             {updateInfo && (
               <span className={`badge ${updateInfo.updateAvailable ? "hires" : "lossless"}`}>
                 {updateInfo.updateAvailable

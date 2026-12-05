@@ -197,6 +197,7 @@ data class AppSettings(
     val gdriveClientSecret: String = "",
     val gdriveAutoSyncLog: Boolean = true,
     val gdriveMaxCacheMb: Long = 2048L,
+    val gdrivePreloadCount: Int = 1,
     val customIconPath: String? = null,
     val autoCheckUpdates: Boolean = true,
     val homeLayoutJson: String = "",

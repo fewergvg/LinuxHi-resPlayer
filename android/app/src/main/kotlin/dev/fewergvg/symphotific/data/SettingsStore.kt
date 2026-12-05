@@ -46,6 +46,7 @@ class SettingsStore(context: Context) {
             gdriveClientSecret = prefs.getString("gdrive_client_secret", "") ?: "",
             gdriveAutoSyncLog = prefs.getBoolean("gdrive_auto_sync_log", true),
             gdriveMaxCacheMb = prefs.getLong("gdrive_max_cache_mb", 2048L),
+            gdrivePreloadCount = prefs.getInt("gdrive_preload_count", 1).coerceIn(0, 10),
             customIconPath = prefs.getString("custom_icon_path", null),
             autoCheckUpdates = prefs.getBoolean("auto_check_updates", true),
             homeLayoutJson = prefs.getString("home_layout_json", "") ?: "",
@@ -73,6 +74,7 @@ class SettingsStore(context: Context) {
             .putString("gdrive_client_secret", s.gdriveClientSecret)
             .putBoolean("gdrive_auto_sync_log", s.gdriveAutoSyncLog)
             .putLong("gdrive_max_cache_mb", s.gdriveMaxCacheMb)
+            .putInt("gdrive_preload_count", s.gdrivePreloadCount.coerceIn(0, 10))
             .putBoolean("auto_check_updates", s.autoCheckUpdates)
             .putString("home_layout_json", s.homeLayoutJson)
             .putString("spotify_client_id", s.spotifyClientId)

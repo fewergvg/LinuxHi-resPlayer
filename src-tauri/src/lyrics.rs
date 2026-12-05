@@ -49,6 +49,27 @@ struct KugouDownloadResponse {
     content: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct LrcRedSearchResponse {
+    #[serde(default)]
+    hits: Vec<LrcRedHit>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LrcRedHit {
+    isrc: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    artist: String,
+    #[serde(default)]
+    album: String,
+    #[serde(default)]
+    duration: Option<f64>,
+    #[serde(default, rename = "byModel")]
+    by_model: bool,
+}
+
 fn cache_json_for_track(track_path: &str) -> PathBuf {
     let mut hasher = Sha256::new();
     hasher.update(track_path.as_bytes());
@@ -233,7 +254,7 @@ pub async fn fetch_online_lyrics(
     keep_existing_if_no_word: bool,
 ) -> Result<LyricsPayload, String> {
     let client = reqwest::Client::builder()
-        .user_agent("Symphotific/0.4.1 (https://github.com/fewergvg/Symphotific)")
+        .user_agent("Symphotific/0.4.2 (https://github.com/fewergvg/Symphotific)")
         .timeout(Duration::from_secs(9))
         .build()
         .map_err(|e| e.to_string())?;
@@ -254,7 +275,19 @@ pub async fn fetch_online_lyrics(
         .trim()
         .to_string();
 
-    // 1. Word-by-word providers (BetterLyrics Apple Music TTML -> KuGou KRC)
+    // 1. Primary provider: lrc.red (Word-timed TTML -> Enhanced LRC)
+    if let Some(lrc_red_payload) =
+        try_fetch_lrc_red(&client, track_path, &clean_title, &primary_artist, album, duration_ms)
+            .await
+    {
+        if lrc_red_payload.word_synced || !keep_existing_if_no_word {
+            let final_p = apply_offset(lrc_red_payload);
+            save_payload_to_cache(track_path, &final_p, save_sidecar);
+            return Ok(final_p);
+        }
+    }
+
+    // 2. Word-by-word fallbacks (BetterLyrics Apple Music TTML -> KuGou KRC)
     if prefer_word_lyrics {
         if let Some(ttml_payload) =
             try_fetch_betterlyrics(&client, &clean_title, &primary_artist, album, duration_ms).await
@@ -282,7 +315,7 @@ pub async fn fetch_online_lyrics(
         return Ok(load_lyrics_for_track(track_path));
     }
 
-    // 2. Fallback to LRCLIB (line-synced or plain)
+    // 3. Fallback to LRCLIB (line-synced or plain)
     if let Some(lrclib_payload) =
         try_fetch_lrclib(&client, title, artist, album, duration_ms).await
     {
@@ -292,6 +325,272 @@ pub async fn fetch_online_lyrics(
     }
 
     Ok(empty_payload("Not Found", saved_offset))
+}
+
+fn normalize_lrc_red_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_space = false;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn extract_isrc_from_file(track_path: &str) -> Option<String> {
+    let p = Path::new(track_path);
+    if !p.is_file() {
+        return None;
+    }
+    let tagged = Probe::open(p).ok()?.read().ok()?;
+    for tag in tagged.tags() {
+        if let Some(val) = tag.get_string(&ItemKey::Isrc) {
+            let cleaned: String = val
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+            if cleaned.len() == 12 {
+                return Some(cleaned);
+            }
+        }
+    }
+    None
+}
+
+fn select_best_lrc_red_hit<'a>(
+    hits: &'a [LrcRedHit],
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: u64,
+) -> Option<&'a LrcRedHit> {
+    let req_title = normalize_lrc_red_text(title);
+    let req_artist = normalize_lrc_red_text(artist);
+    let req_album = normalize_lrc_red_text(album);
+    let variant_tokens = ["remix", "acoustic", "sped up", "slowed", "live", "instrumental", "karaoke"];
+
+    let mut best_hit: Option<&LrcRedHit> = None;
+    let mut best_score: i32 = i32::MIN;
+
+    for hit in hits {
+        if hit.isrc.trim().is_empty() {
+            continue;
+        }
+        let h_title = normalize_lrc_red_text(&hit.title);
+        let h_artist = normalize_lrc_red_text(&hit.artist);
+        let h_album = normalize_lrc_red_text(&hit.album);
+        let mut score: i32 = 0;
+
+        if !req_title.is_empty() {
+            if h_title == req_title {
+                score += 50;
+            } else if h_title.contains(&req_title) || req_title.contains(&h_title) {
+                score += 25;
+            } else {
+                score -= 25;
+            }
+            for kw in variant_tokens {
+                if h_title.contains(kw) && !req_title.contains(kw) {
+                    score -= 18;
+                }
+            }
+        }
+
+        if !req_artist.is_empty() {
+            if h_artist == req_artist {
+                score += 35;
+            } else if h_artist.contains(&req_artist) || req_artist.contains(&h_artist) {
+                score += 25;
+            } else {
+                score -= 20;
+            }
+        }
+
+        if !req_album.is_empty() && !h_album.is_empty() {
+            if h_album == req_album || h_album.contains(&req_album) || req_album.contains(&h_album) {
+                score += 12;
+            }
+        }
+
+        if duration_ms > 0 {
+            if let Some(d_secs) = hit.duration {
+                let hit_ms = (d_secs * 1000.0).round() as u64;
+                let diff = hit_ms.abs_diff(duration_ms);
+                if diff <= 2_000 {
+                    score += 25;
+                } else if diff <= 5_000 {
+                    score += 14;
+                } else if diff <= 10_000 {
+                    score += 5;
+                } else if diff > 20_000 {
+                    score -= 20;
+                }
+            }
+        }
+
+        if !hit.by_model {
+            score += 8;
+        }
+
+        if score > best_score {
+            best_score = score;
+            best_hit = Some(hit);
+        }
+    }
+
+    if best_score >= 35 {
+        best_hit
+    } else {
+        None
+    }
+}
+
+async fn fetch_lrc_red_by_isrc(
+    client: &reqwest::Client,
+    isrc: &str,
+) -> Option<LyricsPayload> {
+    let client_id = concat!("Symphotific/", env!("CARGO_PKG_VERSION"));
+    let ttml_url = format!("https://lrc.red/s/{}.ttml", isrc);
+    if let Ok(resp) = client
+        .get(&ttml_url)
+        .header("X-Client-ID", client_id)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(body) = resp.text().await {
+                if !body.trim().is_empty() {
+                    let parsed = parse_ttml(&body, "lrc.red");
+                    if !parsed.lines.is_empty() {
+                        return Some(LyricsPayload {
+                            source: if parsed.word_synced {
+                                "lrc.red (Word)".to_string()
+                            } else {
+                                "lrc.red".to_string()
+                            },
+                            ..parsed
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let lrc_url = format!("https://lrc.red/s/{}.lrc", isrc);
+    if let Ok(resp) = client
+        .get(&lrc_url)
+        .header("X-Client-ID", client_id)
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(body) = resp.text().await {
+                if !body.trim().is_empty() {
+                    let parsed = parse_lrc(&body, "lrc.red");
+                    if !parsed.lines.is_empty() {
+                        return Some(LyricsPayload {
+                            source: if parsed.word_synced {
+                                "lrc.red (Word)".to_string()
+                            } else {
+                                "lrc.red".to_string()
+                            },
+                            ..parsed
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+async fn try_fetch_lrc_red(
+    client: &reqwest::Client,
+    track_path: &str,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_ms: u64,
+) -> Option<LyricsPayload> {
+    let isrc_from_tag = tokio::task::spawn_blocking({
+        let p = track_path.to_string();
+        move || extract_isrc_from_file(&p)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(isrc) = isrc_from_tag {
+        if let Some(payload) = fetch_lrc_red_by_isrc(client, &isrc).await {
+            return Some(payload);
+        }
+    }
+
+    let clean_artist = artist
+        .take_if_valid_artist()
+        .map(str::to_string)
+        .unwrap_or_default();
+    let mut queries = Vec::new();
+    if !clean_artist.is_empty() {
+        queries.push(format!("{} {}", clean_artist, title.trim()));
+    }
+    if !title.trim().is_empty() {
+        queries.push(title.trim().to_string());
+    }
+
+    let client_id = concat!("Symphotific/", env!("CARGO_PKG_VERSION"));
+    for q in queries {
+        let Ok(resp) = client
+            .get("https://lrc.red/search.json")
+            .header("X-Client-ID", client_id)
+            .query(&[("q", q.as_str())])
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(search_res) = resp.json::<LrcRedSearchResponse>().await else {
+            continue;
+        };
+        if let Some(hit) = select_best_lrc_red_hit(&search_res.hits, title, &clean_artist, album, duration_ms) {
+            if let Some(payload) = fetch_lrc_red_by_isrc(client, &hit.isrc).await {
+                return Some(payload);
+            }
+        }
+    }
+
+    None
+}
+
+trait ValidArtistExt {
+    fn take_if_valid_artist(&self) -> Option<&str>;
+}
+
+impl ValidArtistExt for str {
+    fn take_if_valid_artist(&self) -> Option<&str> {
+        let t = self.trim();
+        if t.is_empty()
+            || t.eq_ignore_ascii_case("Unknown Artist")
+            || t.eq_ignore_ascii_case("Google Drive")
+        {
+            None
+        } else {
+            Some(t)
+        }
+    }
 }
 
 async fn try_fetch_betterlyrics(
@@ -1129,5 +1428,55 @@ mod tests {
         assert_eq!(res.lines[0].words.len(), 3);
         assert_eq!(res.lines[0].words[1].time_ms, 991);
         assert_eq!(res.lines[0].words[1].end_ms, 1327);
+    }
+
+    #[test]
+    fn scores_lrc_red_hits_and_parses_lrc_red_ttml() {
+        let json = r#"{
+            "hits": [
+                {
+                    "isrc": "AUUM71800963",
+                    "title": "Be Alright",
+                    "artist": "Dean Lewis",
+                    "album": "Be Alright (Acoustic) - Single",
+                    "duration": 196.373,
+                    "byModel": true
+                },
+                {
+                    "isrc": "AUUM71800255",
+                    "title": "Be Alright",
+                    "artist": "Dean Lewis",
+                    "album": "A Place We Knew",
+                    "duration": 196.373
+                },
+                {
+                    "isrc": "AUUM71800964",
+                    "title": "Be Alright (Acoustic)",
+                    "artist": "Dean Lewis",
+                    "album": "Be Alright (Acoustic) - Single",
+                    "duration": 197.972
+                }
+            ]
+        }"#;
+        let parsed: LrcRedSearchResponse = serde_json::from_str(json).unwrap();
+        let best = select_best_lrc_red_hit(
+            &parsed.hits,
+            "Be Alright",
+            "Dean Lewis",
+            "A Place We Knew",
+            196_370,
+        )
+        .unwrap();
+        assert_eq!(best.isrc, "AUUM71800255");
+
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:lrc="http://lrc.red/lyric-ttml-internal" lrc:timing="Word"><body dur="3:58.640"><div begin="19.764" end="59.300"><p begin="19.764" end="21.900" lrc:key="L1"><span begin="19.764" end="20.105">When</span> <span begin="20.105" end="20.326">you were</span> <span begin="20.326" end="20.607">here</span></p></div></body></tt>"#;
+        let payload = parse_ttml(ttml, "lrc.red");
+        assert!(payload.synced);
+        assert!(payload.word_synced);
+        assert_eq!(payload.lines.len(), 1);
+        assert_eq!(payload.lines[0].time_ms, 19_764);
+        assert_eq!(payload.lines[0].text, "When you were here");
+        assert_eq!(payload.lines[0].words.len(), 3);
+        assert_eq!(payload.lines[0].words[0].text, "When ");
     }
 }

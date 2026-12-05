@@ -26,7 +26,7 @@ import {
   UpdateDownloadProgress,
   UpdateInfo,
 } from "./types";
-import { applyMaterialYouPalette, formatAudioSpec, formatFileSize, gdriveUriToTrack } from "./utils";
+import { applyMaterialYouPalette, formatAudioSpec, formatFileSize, gdriveUriToTrack, selectUpcomingDriveIndices } from "./utils";
 import { HomeView } from "./components/HomeView";
 import { LibraryView } from "./components/LibraryView";
 import { NowPlayingView } from "./components/NowPlayingView";
@@ -152,6 +152,7 @@ const DEFAULT_SETTINGS: AppSettings = {
     lastBackupCount: null,
     autoBackupLog: true,
     maxCacheMb: 2048,
+    preloadCount: 1,
   },
   customAppIcon: null,
   autoCheckUpdates: true,
@@ -229,6 +230,7 @@ export default function App() {
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
 
   const [queue, setQueue] = useState<Track[]>([]);
+  const [queueVersion, setQueueVersion] = useState(0);
   const [queueIdx, setQueueIdx] = useState<number>(-1);
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
@@ -283,6 +285,8 @@ export default function App() {
   const syncingDriveRef = useRef(false);
   const syncDebounceTimerRef = useRef<number | null>(null);
   const profileDebounceTimerRef = useRef<number | null>(null);
+  const bufferingCurrentRef = useRef(false);
+  const preloadRunIdRef = useRef(0);
   tracksRef.current = tracks;
   queueRef.current = queue;
   queueIdxRef.current = queueIdx;
@@ -478,6 +482,61 @@ export default function App() {
     }, 3500);
   }, []);
 
+  const triggerDrivePreload = useCallback(
+    (overrideQueue?: Track[], overrideIdx?: number) => {
+      if (!gdriveStatusRef.current?.connected || bufferingCurrentRef.current) {
+        return;
+      }
+      const count = settingsRef.current.gdrive?.preloadCount ?? 1;
+      const q = overrideQueue ?? queueRef.current;
+      const idx = overrideIdx ?? queueIdxRef.current;
+      const targets = selectUpcomingDriveIndices(
+        q,
+        idx,
+        count,
+        shuffleRef.current,
+        repeatRef.current
+      );
+      const runId = ++preloadRunIdRef.current;
+      if (targets.length === 0) return;
+
+      void (async () => {
+        for (const targetIdx of targets) {
+          if (preloadRunIdRef.current !== runId || bufferingCurrentRef.current) {
+            break;
+          }
+          const latestTrack = queueRef.current[targetIdx];
+          if (!latestTrack || !latestTrack.path.startsWith("gdrive://")) {
+            continue;
+          }
+          const rest = latestTrack.path.slice("gdrive://".length);
+          const slash = rest.indexOf("/");
+          const fileId = slash >= 0 ? rest.slice(0, slash) : rest;
+          const fileName = slash >= 0 ? rest.slice(slash + 1) : latestTrack.title;
+          try {
+            const resolved = await invoke<Track>("gdrive_preload_track", {
+              fileId,
+              name: fileName,
+              sizeHint: latestTrack.fileSize > 0 ? latestTrack.fileSize : null,
+            });
+            if (preloadRunIdRef.current !== runId) {
+              break;
+            }
+            setQueue((prev) =>
+              prev.map((item) => (item.path === latestTrack.path ? resolved : item))
+            );
+            invoke<GDriveStatus>("gdrive_get_status")
+              .then(setGdriveStatus)
+              .catch(() => {});
+          } catch {
+            // Skip failed preload track silently and try the remaining ones
+          }
+        }
+      })();
+    },
+    []
+  );
+
   const playTrackNow = useCallback(
     async (track: Track, q: Track[], idx: number) => {
       try {
@@ -488,12 +547,17 @@ export default function App() {
           const slash = rest.indexOf("/");
           const fileId = slash >= 0 ? rest.slice(0, slash) : rest;
           const fileName = slash >= 0 ? rest.slice(slash + 1) : track.title;
-          showToast(`Buffering "${fileName}" from Google Drive...`);
-          resolved = await invoke<Track>("gdrive_prepare_track", {
-            fileId,
-            name: fileName,
-            sizeHint: track.fileSize > 0 ? track.fileSize : null,
-          });
+          bufferingCurrentRef.current = true;
+          try {
+            showToast(`Buffering "${fileName}" from Google Drive...`);
+            resolved = await invoke<Track>("gdrive_prepare_track", {
+              fileId,
+              name: fileName,
+              sizeHint: track.fileSize > 0 ? track.fileSize : null,
+            });
+          } finally {
+            bufferingCurrentRef.current = false;
+          }
           setGdriveProgress(null);
           activeQueue = q.map((item, i) => (i === idx ? resolved : item));
           setQueue((prev) =>
@@ -519,6 +583,7 @@ export default function App() {
         );
         notifyTrackStarted(resolved);
         syncGaplessNext(activeQueue, idx, shuffleRef.current, repeatRef.current);
+        triggerDrivePreload(activeQueue, idx);
         if (tabRef.current === "log") {
           refreshListeningLog();
         }
@@ -528,7 +593,14 @@ export default function App() {
         showToast(`Playback failed: ${e}`);
       }
     },
-    [notifyTrackStarted, refreshListeningLog, scheduleAutoSyncDriveLog, showToast, syncGaplessNext]
+    [
+      notifyTrackStarted,
+      refreshListeningLog,
+      scheduleAutoSyncDriveLog,
+      showToast,
+      syncGaplessNext,
+      triggerDrivePreload,
+    ]
   );
 
   const playFromList = useCallback(
@@ -536,6 +608,7 @@ export default function App() {
       if (index < 0 || index >= list.length) return;
       setQueue(list);
       setQueueIdx(index);
+      setQueueVersion((v) => v + 1);
       await playTrackNow(list[index], list, index);
     },
     [playTrackNow]
@@ -700,6 +773,7 @@ export default function App() {
             notifyTrackStarted(q[nextIdx]);
           }
           syncGaplessNext(q, nextIdx, shuffleRef.current, repeatRef.current);
+          triggerDrivePreload(q, nextIdx);
         }
       });
       const u4 = await listen<ScanProgress>("scan-progress", (e) => {
@@ -758,7 +832,7 @@ export default function App() {
       disposed = true;
       for (const fn of unlisteners) fn();
     };
-  }, [handleNext, handlePrev, notifyTrackStarted, playFromList, playTrackNow, syncGaplessNext]);
+  }, [handleNext, handlePrev, notifyTrackStarted, playFromList, playTrackNow, syncGaplessNext, triggerDrivePreload]);
 
   // Scrobble active track to Last.fm once playback crosses configured threshold
   useEffect(() => {
@@ -798,6 +872,13 @@ export default function App() {
       syncGaplessNext(queue, queueIdx, shuffle, repeatMode);
     }
   }, [queue, queueIdx, shuffle, repeatMode, syncGaplessNext]);
+
+  // Preload upcoming Google Drive tracks when queue structure, index, playback mode, or preload count changes
+  useEffect(() => {
+    if (queueIdx >= 0 && queueRef.current.length > 0) {
+      triggerDrivePreload();
+    }
+  }, [queueVersion, queueIdx, shuffle, repeatMode, settings.gdrive?.preloadCount, gdriveStatus?.connected, triggerDrivePreload]);
 
   // Sync shuffle and repeat mode to MPRIS2 D-Bus properties
   useEffect(() => {
@@ -1129,11 +1210,13 @@ export default function App() {
       next.splice(Math.max(0, queueIdx + 1), 0, track);
       return next;
     });
+    setQueueVersion((v) => v + 1);
     showToast(`Queued "${track.title}" to play next`);
   };
 
   const handleAddToQueue = (items: Track[]) => {
     setQueue((prev) => [...prev, ...items]);
+    setQueueVersion((v) => v + 1);
     showToast(`Added ${items.length} track${items.length === 1 ? "" : "s"} to queue`);
   };
 
@@ -2080,6 +2163,7 @@ export default function App() {
         }}
         onRemove={(i) => {
           setQueue((prev) => prev.filter((_, idx) => idx !== i));
+          setQueueVersion((v) => v + 1);
           if (i < queueIdx) setQueueIdx((idx) => idx - 1);
           else if (i === queueIdx) setQueueIdx((idx) => Math.min(idx, queue.length - 2));
         }}
@@ -2091,12 +2175,15 @@ export default function App() {
             copy.splice(to, 0, item);
             return copy;
           });
+          setQueueVersion((v) => v + 1);
           if (from === queueIdx) setQueueIdx(to);
           else if (from < queueIdx && to >= queueIdx) setQueueIdx((idx) => idx - 1);
           else if (from > queueIdx && to <= queueIdx) setQueueIdx((idx) => idx + 1);
         }}
         onClear={() => {
+          preloadRunIdRef.current++;
           setQueue([]);
+          setQueueVersion((v) => v + 1);
           setQueueIdx(-1);
           invoke("stop_playback").catch(() => {});
         }}

@@ -142,6 +142,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
         driveClient = driveClient,
         usbController = usbController,
         usbBitPerfectEnabled = { _settings.value.usbBitPerfect },
+        gdrivePreloadCount = { _settings.value.gdrivePreloadCount },
+        onDriveCacheUpdated = { _driveStatus.value = driveClient.getStatus() },
         onTrackStartedForLog = { track, usb ->
             viewModelScope.launch(Dispatchers.IO) {
                 db.recordPlay(track, usb.deviceName, usb.bitPerfectActive)
@@ -207,6 +209,9 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
         settingsStore.touchProfileUpdatedAt()
         playerController.refreshUsbStatus()
         scheduleAutoProfileSync()
+        if (prev.gdrivePreloadCount != next.gdrivePreloadCount) {
+            playerController.refreshDrivePreload()
+        }
         if (prev.canvasEnabled != next.canvasEnabled ||
             prev.spotifyClientId != next.spotifyClientId ||
             prev.spotifyClientSecret != next.spotifyClientSecret
@@ -228,8 +233,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
                 @Suppress("DEPRECATION")
                 ctx.packageManager.getPackageInfo(ctx.packageName, 0)
             }
-            info.versionName?.takeIf { it.isNotBlank() } ?: "0.4.1"
-        }.getOrDefault("0.4.1")
+            info.versionName?.takeIf { it.isNotBlank() } ?: "0.4.2"
+        }.getOrDefault("0.4.2")
     }
 
     fun checkForUpdates(silent: Boolean = false) {

@@ -343,6 +343,10 @@ fn default_max_cache_mb() -> u64 {
     2048
 }
 
+fn default_preload_count() -> u8 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GoogleDriveSettings {
@@ -365,6 +369,8 @@ pub struct GoogleDriveSettings {
     pub auto_backup_log: bool,
     #[serde(default = "default_max_cache_mb")]
     pub max_cache_mb: u64,
+    #[serde(default = "default_preload_count")]
+    pub preload_count: u8,
 }
 
 impl Default for GoogleDriveSettings {
@@ -385,6 +391,7 @@ impl Default for GoogleDriveSettings {
             last_backup_count: None,
             auto_backup_log: true,
             max_cache_mb: default_max_cache_mb(),
+            preload_count: default_preload_count(),
         }
     }
 }

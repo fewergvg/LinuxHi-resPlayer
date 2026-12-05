@@ -233,6 +233,7 @@ export interface GoogleDriveSettings {
   lastBackupCount: number | null;
   autoBackupLog: boolean;
   maxCacheMb: number;
+  preloadCount?: number;
 }
 
 export interface GDriveCredentials {

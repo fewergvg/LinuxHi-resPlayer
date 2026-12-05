@@ -263,7 +263,21 @@ export function SyncedLyrics({
           {lyrics && lyrics.source !== "None" && lyrics.source !== "Not Found" && (
             <span className={`badge ${lyrics.wordSynced ? "hires" : "accent"}`}>
               {lyrics.wordSynced ? "Word-Synced" : lyrics.synced ? "Line-Synced" : "Plain"} •{" "}
-              {lyrics.source}
+              {lyrics.source.includes("lrc.red") ? (
+                <>
+                  <a
+                    href="https://lrc.red"
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: "inherit", textDecoration: "underline" }}
+                  >
+                    lrc.red
+                  </a>
+                  {lyrics.source.replace("lrc.red", "")}
+                </>
+              ) : (
+                lyrics.source
+              )}
             </span>
           )}
         </div>
@@ -326,7 +340,7 @@ export function SyncedLyrics({
           {track && (
             <button
               className={`pill-btn sm ${!lyrics?.wordSynced ? "primary" : ""}`}
-              title="Fetch word-by-word lyrics (Apple Music TTML / KuGou KRC / LRCLIB)"
+              title="Fetch word-by-word lyrics (lrc.red / Apple Music TTML / KuGou KRC / LRCLIB)"
               onClick={onFetchOnline}
               disabled={loadingLyrics}
             >

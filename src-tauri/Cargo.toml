@@ -1,6 +1,6 @@
 [package]
 name = "archivetune-linux"
-version = "0.4.1"
+version = "0.4.2"
 description = "Symphotific — Bit-perfect Hi-Res FLAC music player with synced lyrics & cloud sync by fewergvg"
 authors = ["fewergvg"]
 edition = "2021"

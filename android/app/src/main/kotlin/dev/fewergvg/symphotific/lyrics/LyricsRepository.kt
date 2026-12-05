@@ -45,12 +45,53 @@ class LyricsRepository(private val context: Context) {
             }
         }
 
-        // Online fetch via LRCLIB
-        val fetched = fetchFromLrclib(track)
+        // Online fetch: lrc.red primary, LRCLIB fallback
+        val fetched = fetchFromLrcRed(track) ?: fetchFromLrclib(track)
         if (fetched != null) {
             saveCache(cacheFile, fetched)
         }
         fetched
+    }
+
+    private fun fetchFromLrcRed(track: Track): LyricsData? {
+        val title = cleanTitle(track.title)
+        val artist = track.artist.takeIf { it != "Unknown Artist" && it != "Google Drive" }.orEmpty()
+        val album = track.album.takeIf { it != "Cloud Library" && it != "Unknown Album" }.orEmpty()
+
+        val queries = ArrayList<String>(2)
+        if (artist.isNotBlank()) queries += "$artist $title"
+        if (title.isNotBlank()) queries += title
+
+        for (q in queries) {
+            val req = Request.Builder()
+                .url("https://lrc.red/search.json?q=${enc(q)}")
+                .header("User-Agent", ANDROID_USER_AGENT)
+                .header("X-Client-ID", "Symphotific-Android/0.4.2")
+                .build()
+            val body = runCatching {
+                http.newCall(req).execute().use { r ->
+                    if (!r.isSuccessful) null else r.body?.string()
+                }
+            }.getOrNull() ?: continue
+
+            val isrc = selectBestLrcRedHit(body, title, artist, album, track.durationMs) ?: continue
+            val lrcReq = Request.Builder()
+                .url("https://lrc.red/s/$isrc.lrc")
+                .header("User-Agent", ANDROID_USER_AGENT)
+                .header("X-Client-ID", "Symphotific-Android/0.4.2")
+                .build()
+            val lrcRaw = runCatching {
+                http.newCall(lrcReq).execute().use { r ->
+                    if (!r.isSuccessful) null else r.body?.string()
+                }
+            }.getOrNull() ?: continue
+
+            if (lrcRaw.isNotBlank()) {
+                val parsed = parseLrc(track.path, lrcRaw, source = "lrc.red")
+                if (parsed.lines.isNotEmpty()) return parsed
+            }
+        }
+        return null
     }
 
     private fun fetchFromLrclib(track: Track): LyricsData? {
@@ -67,7 +108,7 @@ class LyricsRepository(private val context: Context) {
 
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "Symphotific/0.3.0 (https://github.com/fewergvg/Symphotific)")
+            .header("User-Agent", ANDROID_USER_AGENT)
             .build()
 
         val obj = runCatching {
@@ -96,7 +137,7 @@ class LyricsRepository(private val context: Context) {
         val q = if (artist.isNotBlank()) "$artist $title" else title
         val req = Request.Builder()
             .url("https://lrclib.net/api/search?q=${enc(q)}")
-            .header("User-Agent", "Symphotific/0.3.0 (https://github.com/fewergvg/Symphotific)")
+            .header("User-Agent", ANDROID_USER_AGENT)
             .build()
         return runCatching {
             http.newCall(req).execute().use { r ->
@@ -159,8 +200,88 @@ class LyricsRepository(private val context: Context) {
     }
 
     companion object {
+        private const val ANDROID_USER_AGENT = "Symphotific-Android/0.4.2 (https://github.com/fewergvg/Symphotific)"
         private val LRC_TAG_REGEX = Regex("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?]")
+        private val ENHANCED_WORD_TAG_REGEX = Regex("<\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?>")
         private val FEAT_CLEAN_REGEX = Regex("\\s*[\\[(](?:feat\\.?|ft\\.?)[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE)
+
+        private fun normalizeMatch(raw: String): String =
+            raw.lowercase().replace(Regex("[^\\p{Alnum}]+"), " ").trim()
+
+        fun selectBestLrcRedHit(
+            rawJson: String,
+            title: String,
+            artist: String,
+            album: String,
+            durationMs: Long,
+        ): String? {
+            val hits = runCatching { JSONObject(rawJson).optJSONArray("hits") }.getOrNull() ?: return null
+            if (hits.length() == 0) return null
+
+            val reqTitle = normalizeMatch(title)
+            val reqArtist = normalizeMatch(artist)
+            val reqAlbum = normalizeMatch(album)
+            val variants = listOf("remix", "acoustic", "sped up", "slowed", "live", "instrumental", "karaoke")
+
+            var bestIsrc: String? = null
+            var bestScore = Int.MIN_VALUE
+
+            for (i in 0 until hits.length()) {
+                val hit = hits.optJSONObject(i) ?: continue
+                val isrc = hit.optString("isrc", "").trim()
+                if (isrc.isEmpty()) continue
+
+                val hTitle = normalizeMatch(hit.optString("title", ""))
+                val hArtist = normalizeMatch(hit.optString("artist", ""))
+                val hAlbum = normalizeMatch(hit.optString("album", ""))
+                var score = 0
+
+                if (reqTitle.isNotEmpty()) {
+                    score += when {
+                        hTitle == reqTitle -> 50
+                        hTitle.contains(reqTitle) || reqTitle.contains(hTitle) -> 25
+                        else -> -25
+                    }
+                    for (kw in variants) {
+                        if (hTitle.contains(kw) && !reqTitle.contains(kw)) score -= 18
+                    }
+                }
+                if (reqArtist.isNotEmpty()) {
+                    score += when {
+                        hArtist == reqArtist -> 35
+                        hArtist.contains(reqArtist) || reqArtist.contains(hArtist) -> 25
+                        else -> -20
+                    }
+                }
+                if (reqAlbum.isNotEmpty() && hAlbum.isNotEmpty()) {
+                    if (hAlbum == reqAlbum || hAlbum.contains(reqAlbum) || reqAlbum.contains(hAlbum)) {
+                        score += 12
+                    }
+                }
+                if (durationMs > 0L && hit.has("duration")) {
+                    val dSecs = hit.optDouble("duration", -1.0)
+                    if (dSecs > 0.0) {
+                        val diff = kotlin.math.abs((dSecs * 1000.0).toLong() - durationMs)
+                        score += when {
+                            diff <= 2000L -> 25
+                            diff <= 5000L -> 14
+                            diff <= 10_000L -> 5
+                            diff > 20_000L -> -20
+                            else -> 0
+                        }
+                    }
+                }
+                if (!hit.optBoolean("byModel", false)) {
+                    score += 8
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestIsrc = isrc
+                }
+            }
+
+            return if (bestScore >= 35) bestIsrc else null
+        }
 
         fun cleanTitle(raw: String): String {
             var s = raw.replace(FEAT_CLEAN_REGEX, "").trim()
@@ -174,7 +295,10 @@ class LyricsRepository(private val context: Context) {
             for (rawLine in raw.lines()) {
                 val matches = LRC_TAG_REGEX.findAll(rawLine).toList()
                 if (matches.isEmpty()) continue
-                val text = rawLine.substring(matches.last().range.last + 1).trim()
+                val text = rawLine.substring(matches.last().range.last + 1)
+                    .replace(ENHANCED_WORD_TAG_REGEX, " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
                 if (text.isEmpty()) continue
                 for (m in matches) {
                     val mins = m.groupValues[1].toLongOrNull() ?: 0L

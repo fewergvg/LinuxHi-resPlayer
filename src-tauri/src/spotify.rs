@@ -31,7 +31,7 @@ fn now_secs() -> i64 {
 
 fn spotify_http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("Symphotific/0.4.1 (https://github.com/fewergvg/Symphotific)")
+        .user_agent("Symphotific/0.4.2 (https://github.com/fewergvg/Symphotific)")
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())

@@ -293,4 +293,120 @@ class SymphotificUnitTest {
         assertFalse(decodedHome.showHeroStats)
         assertEquals("playlists", decodedHome.sections[0].id)
     }
+
+    @Test
+    fun selects_best_lrc_red_hit_and_strips_enhanced_word_tags() {
+        val searchJson = """
+            {
+              "hits": [
+                {
+                  "isrc": "AUUM71800963",
+                  "title": "Be Alright",
+                  "artist": "Dean Lewis",
+                  "album": "Be Alright (Acoustic) - Single",
+                  "duration": 196.373,
+                  "byModel": true
+                },
+                {
+                  "isrc": "AUUM71800255",
+                  "title": "Be Alright",
+                  "artist": "Dean Lewis",
+                  "album": "A Place We Knew",
+                  "duration": 196.373
+                },
+                {
+                  "isrc": "AUUM71800964",
+                  "title": "Be Alright (Acoustic)",
+                  "artist": "Dean Lewis",
+                  "album": "Be Alright (Acoustic) - Single",
+                  "duration": 197.972
+                }
+              ]
+            }
+        """.trimIndent()
+        val picked = LyricsRepository.selectBestLrcRedHit(
+            rawJson = searchJson,
+            title = "Be Alright",
+            artist = "Dean Lewis",
+            album = "A Place We Knew",
+            durationMs = 196_373L,
+        )
+        assertEquals("AUUM71800255", picked)
+
+        val lrc = "[00:04.07]<00:04.07>I look <00:04.33>up <00:04.52>from the <00:04.80>ground <00:05.16>"
+        val parsed = LyricsRepository.parseLrc("/music/be_alright.flac", lrc, "lrc.red")
+        assertTrue(parsed.synced)
+        assertEquals("lrc.red", parsed.source)
+        assertEquals(1, parsed.lines.size)
+        assertEquals("I look up from the ground", parsed.lines[0].text)
+    }
+
+    @Test
+    fun selects_upcoming_drive_preload_indices_and_merges_preload_setting() {
+        val d1 = dev.fewergvg.symphotific.model.Track(path = "gdrive://id1/01.flac", title = "01", artist = "A", album = "Al")
+        val loc = dev.fewergvg.symphotific.model.Track(path = "/storage/emulated/0/Music/02.flac", title = "02", artist = "A", album = "Al")
+        val d3 = dev.fewergvg.symphotific.model.Track(path = "gdrive://id3/03.flac", title = "03", artist = "A", album = "Al")
+        val d4 = dev.fewergvg.symphotific.model.Track(path = "gdrive://id4/04.flac", title = "04", artist = "A", album = "Al")
+        val queue = listOf(d1, loc, d3, d4)
+
+        // Sequential preload=3 skips already-cached/local slot 1 and selects Drive indices 2 and 3
+        assertEquals(
+            listOf(2, 3),
+            dev.fewergvg.symphotific.audio.PlayerController.selectUpcomingDriveIndices(
+                queue = queue,
+                currentIndex = 0,
+                preloadCount = 3,
+                shuffle = false,
+                repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF,
+            )
+        )
+        // REPEAT_MODE_ALL wraps around from index 3 back to index 0
+        assertEquals(
+            listOf(0),
+            dev.fewergvg.symphotific.audio.PlayerController.selectUpcomingDriveIndices(
+                queue = queue,
+                currentIndex = 3,
+                preloadCount = 2,
+                shuffle = false,
+                repeatMode = androidx.media3.common.Player.REPEAT_MODE_ALL,
+            )
+        )
+        // Disabled on preloadCount=0, shuffle=true, or REPEAT_MODE_ONE
+        assertTrue(
+            dev.fewergvg.symphotific.audio.PlayerController.selectUpcomingDriveIndices(
+                queue = queue,
+                currentIndex = 0,
+                preloadCount = 0,
+                shuffle = false,
+                repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF,
+            ).isEmpty()
+        )
+        assertTrue(
+            dev.fewergvg.symphotific.audio.PlayerController.selectUpcomingDriveIndices(
+                queue = queue,
+                currentIndex = 0,
+                preloadCount = 3,
+                shuffle = true,
+                repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF,
+            ).isEmpty()
+        )
+        assertTrue(
+            dev.fewergvg.symphotific.audio.PlayerController.selectUpcomingDriveIndices(
+                queue = queue,
+                currentIndex = 0,
+                preloadCount = 3,
+                shuffle = false,
+                repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE,
+            ).isEmpty()
+        )
+
+        val remoteJson = org.json.JSONObject("""{"updatedAt": 1796500000, "settings": {"gdrivePreloadCount": 14}}""")
+        val (merged, changed) = GoogleDriveSyncClient.mergeRemoteProfileIntoSettings(
+            dev.fewergvg.symphotific.model.AppSettings(),
+            0L,
+            remoteJson,
+        )
+        assertTrue(changed)
+        assertEquals(10, merged.gdrivePreloadCount)
+    }
 }

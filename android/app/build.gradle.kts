@@ -11,8 +11,8 @@ android {
     applicationId = "dev.fewergvg.symphotific"
     minSdk = 29
     targetSdk = 37
-    versionCode = 4
-    versionName = "0.4.1"
+    versionCode = 5
+    versionName = "0.4.2"
   }
 
   buildTypes {

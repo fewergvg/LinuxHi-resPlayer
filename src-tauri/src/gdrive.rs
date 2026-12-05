@@ -16,6 +16,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -35,6 +36,15 @@ const PROFILE_SYNC_FILE_NAME: &str = "symphotific-profile-sync.json";
 const MAX_SYNC_IMAGE_BYTES: usize = 1_500_000;
 
 static SYNC_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+static DOWNLOAD_LOCKS: Lazy<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+async fn lock_for_drive_file(safe_id: &str) -> Arc<Mutex<()>> {
+    let mut map = DOWNLOAD_LOCKS.lock().await;
+    map.entry(safe_id.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
 
 const DRIVE_AUDIO_EXTS: &[&str] = &[
     "flac", "wav", "aiff", "aif", "alac", "m4a", "mp3", "ogg", "opus", "wv", "ape", "dsf", "dff",
@@ -311,7 +321,7 @@ fn prune_cache_if_needed(max_cache_mb: u64, keep_path: &Path) {
 
 fn drive_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("Symphotific/0.4.1")
+        .user_agent("Symphotific/0.4.2")
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| e.to_string())
@@ -884,10 +894,30 @@ pub async fn prepare_track(
     size_hint: Option<u64>,
     app: &AppHandle,
 ) -> Result<Track, String> {
+    prepare_track_inner(file_id, name, size_hint, Some(app)).await
+}
+
+pub async fn preload_track(
+    file_id: &str,
+    name: &str,
+    size_hint: Option<u64>,
+) -> Result<Track, String> {
+    prepare_track_inner(file_id, name, size_hint, None).await
+}
+
+async fn prepare_track_inner(
+    file_id: &str,
+    name: &str,
+    size_hint: Option<u64>,
+    app: Option<&AppHandle>,
+) -> Result<Track, String> {
     let cache_dir = library::gdrive_audio_cache_dir();
     fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
 
     let safe_id = sanitize_id(file_id);
+    let file_lock = lock_for_drive_file(&safe_id).await;
+    let _file_guard = file_lock.lock().await;
+
     let (existing_map, _, _) = find_cached_file_map();
     let cache_path = existing_map
         .get(&safe_id)
@@ -922,49 +952,69 @@ pub async fn prepare_track(
         let mut downloaded = 0u64;
         let mut last_emit = Instant::now() - Duration::from_millis(200);
 
-        let _ = app.emit(
-            "gdrive-download-progress",
-            GDriveDownloadProgress {
-                file_id: file_id.to_string(),
-                name: name.to_string(),
-                downloaded_bytes: 0,
-                total_bytes,
-            },
-        );
+        if let Some(app_handle) = app {
+            let _ = app_handle.emit(
+                "gdrive-download-progress",
+                GDriveDownloadProgress {
+                    file_id: file_id.to_string(),
+                    name: name.to_string(),
+                    downloaded_bytes: 0,
+                    total_bytes,
+                },
+            );
+        }
 
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("Download interrupted: {}", e))?
-        {
-            out_file.write_all(&chunk).map_err(|e| e.to_string())?;
+        while let Some(chunk) = match resp.chunk().await {
+            Ok(c) => c,
+            Err(e) => {
+                drop(out_file);
+                let _ = fs::remove_file(&part_path);
+                return Err(format!("Download interrupted: {}", e));
+            }
+        } {
+            if let Err(e) = out_file.write_all(&chunk) {
+                drop(out_file);
+                let _ = fs::remove_file(&part_path);
+                return Err(e.to_string());
+            }
             downloaded = downloaded.saturating_add(chunk.len() as u64);
-            if last_emit.elapsed() >= Duration::from_millis(100) {
-                let _ = app.emit(
-                    "gdrive-download-progress",
-                    GDriveDownloadProgress {
-                        file_id: file_id.to_string(),
-                        name: name.to_string(),
-                        downloaded_bytes: downloaded,
-                        total_bytes,
-                    },
-                );
-                last_emit = Instant::now();
+            if let Some(app_handle) = app {
+                if last_emit.elapsed() >= Duration::from_millis(100) {
+                    let _ = app_handle.emit(
+                        "gdrive-download-progress",
+                        GDriveDownloadProgress {
+                            file_id: file_id.to_string(),
+                            name: name.to_string(),
+                            downloaded_bytes: downloaded,
+                            total_bytes,
+                        },
+                    );
+                    last_emit = Instant::now();
+                }
             }
         }
-        out_file.flush().map_err(|e| e.to_string())?;
+        if let Err(e) = out_file.flush() {
+            drop(out_file);
+            let _ = fs::remove_file(&part_path);
+            return Err(e.to_string());
+        }
         drop(out_file);
 
-        fs::rename(&part_path, &cache_path).map_err(|e| e.to_string())?;
-        let _ = app.emit(
-            "gdrive-download-progress",
-            GDriveDownloadProgress {
-                file_id: file_id.to_string(),
-                name: name.to_string(),
-                downloaded_bytes: downloaded,
-                total_bytes: total_bytes.max(downloaded),
-            },
-        );
+        if let Err(e) = fs::rename(&part_path, &cache_path) {
+            let _ = fs::remove_file(&part_path);
+            return Err(e.to_string());
+        }
+        if let Some(app_handle) = app {
+            let _ = app_handle.emit(
+                "gdrive-download-progress",
+                GDriveDownloadProgress {
+                    file_id: file_id.to_string(),
+                    name: name.to_string(),
+                    downloaded_bytes: downloaded,
+                    total_bytes: total_bytes.max(downloaded),
+                },
+            );
+        }
 
         let max_mb = library::load_app_settings().gdrive.max_cache_mb;
         prune_cache_if_needed(max_mb, &cache_path);
@@ -1386,6 +1436,7 @@ pub struct CloudProfileSettings {
     pub auto_check_updates: Option<bool>,
     pub gdrive_auto_sync_log: Option<bool>,
     pub gdrive_max_cache_mb: Option<u64>,
+    pub gdrive_preload_count: Option<u8>,
     pub gemini: Option<GeminiLyricsSettings>,
     pub spotify_canvas: Option<SpotifyCanvasSettings>,
     pub lastfm: Option<LastFmSettings>,
@@ -1552,6 +1603,13 @@ pub fn merge_cloud_profile_settings(
                 changed = true;
             }
         }
+        if let Some(pc) = remote.settings.gdrive_preload_count {
+            let clamped = pc.min(10);
+            if next.gdrive.preload_count != clamped {
+                next.gdrive.preload_count = clamped;
+                changed = true;
+            }
+        }
         if let Some(ref rh) = remote.settings.home_layout {
             if !rh.sections.is_empty() {
                 let mut merged_sections = Vec::new();
@@ -1711,6 +1769,7 @@ fn build_cloud_profile_doc(
             auto_check_updates: Some(settings.auto_check_updates),
             gdrive_auto_sync_log: Some(settings.gdrive.auto_backup_log),
             gdrive_max_cache_mb: Some(settings.gdrive.max_cache_mb),
+            gdrive_preload_count: Some(settings.gdrive.preload_count.min(10)),
             gemini: Some(settings.gemini.clone()),
             spotify_canvas: Some(settings.spotify_canvas.clone()),
             lastfm: Some(settings.lastfm.clone()),
@@ -2146,5 +2205,27 @@ mod tests {
         assert_eq!(merged.home_layout.custom_heading, "Studio Deck");
         assert!(!merged.home_layout.show_hero_stats);
         assert!(merged.home_layout.compact_cards);
+    }
+
+    #[test]
+    fn merges_and_clamps_gdrive_preload_count() {
+        let local = AppSettings::default();
+        assert_eq!(local.gdrive.preload_count, 1);
+
+        let remote = CloudProfileDoc {
+            app: "Symphotific".to_string(),
+            developer: "fewergvg".to_string(),
+            schema_version: 1,
+            updated_at: 1_796_500_000,
+            settings: CloudProfileSettings {
+                gdrive_preload_count: Some(25),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let (merged, changed) = merge_cloud_profile_settings(&local, 0, &remote);
+        assert!(changed);
+        assert_eq!(merged.gdrive.preload_count, 10);
     }
 }
