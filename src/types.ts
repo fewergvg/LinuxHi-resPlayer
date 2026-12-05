@@ -51,6 +51,7 @@ export interface Playlist {
   trackCount: number;
   totalDurationMs: number;
   coverPath: string | null;
+  customCoverPath?: string | null;
   trackPaths: string[];
 }
 
@@ -306,6 +307,62 @@ export interface UpdateDownloadProgress {
   totalBytes: number;
 }
 
+export type HomeSectionId =
+  | "hero"
+  | "pinned_playlists"
+  | "quick_picks"
+  | "recently_played"
+  | "favorites"
+  | "hires_albums"
+  | "recent_albums";
+
+export interface HomeSectionConfig {
+  id: HomeSectionId;
+  visible: boolean;
+}
+
+export interface HomeLayoutSettings {
+  sections: HomeSectionConfig[];
+  pinnedPlaylistIds: number[];
+  customHeading: string;
+  showHeroStats: boolean;
+  compactCards: boolean;
+}
+
+export type SpotifyCanvasStyle =
+  | "aurora"
+  | "visualizer"
+  | "spotify-backdrop"
+  | "vinyl-pulse"
+  | "minimal";
+
+export interface SpotifyCanvasSettings {
+  enabled: boolean;
+  clientId: string;
+  clientSecret: string;
+  style: SpotifyCanvasStyle;
+  intensity: number;
+  showVisualizer: boolean;
+  preferSpotifyArt: boolean;
+}
+
+export interface SpotifyTrackVisual {
+  matched: boolean;
+  spotifyTrackId: string | null;
+  spotifyUrl: string | null;
+  trackName: string | null;
+  artistName: string | null;
+  albumArtUrl: string | null;
+  artistImageUrl: string | null;
+  genres: string[];
+  popularity: number | null;
+  tempo: number | null;
+  energy: number | null;
+  valence: number | null;
+  customCanvasPath: string | null;
+  customCanvasType: "video" | "image" | null;
+}
+
 export interface AppSettings {
   musicDirs: string[];
   theme: ThemeMode;
@@ -327,6 +384,8 @@ export interface AppSettings {
   gdrive: GoogleDriveSettings;
   customAppIcon: string | null;
   autoCheckUpdates: boolean;
+  homeLayout: HomeLayoutSettings;
+  spotifyCanvas: SpotifyCanvasSettings;
 }
 
 export interface ListeningLogEntry {

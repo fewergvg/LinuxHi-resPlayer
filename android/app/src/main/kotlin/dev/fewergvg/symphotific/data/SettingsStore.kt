@@ -3,7 +3,11 @@ package dev.fewergvg.symphotific.data
 import android.content.Context
 import android.content.SharedPreferences
 import dev.fewergvg.symphotific.model.AppSettings
+import dev.fewergvg.symphotific.model.HomeLayoutConfig
+import dev.fewergvg.symphotific.model.HomeSectionConfig
 import dev.fewergvg.symphotific.model.ThemeMode
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class StoredGoogleTokens(
     val clientId: String,
@@ -42,6 +46,13 @@ class SettingsStore(context: Context) {
             gdriveMaxCacheMb = prefs.getLong("gdrive_max_cache_mb", 2048L),
             customIconPath = prefs.getString("custom_icon_path", null),
             autoCheckUpdates = prefs.getBoolean("auto_check_updates", true),
+            homeLayoutJson = prefs.getString("home_layout_json", "") ?: "",
+            spotifyClientId = prefs.getString("spotify_client_id", "") ?: "",
+            spotifyClientSecret = prefs.getString("spotify_client_secret", "") ?: "",
+            canvasEnabled = prefs.getBoolean("canvas_enabled", true),
+            canvasStyle = prefs.getString("canvas_style", "aurora") ?: "aurora",
+            canvasShowVisualizer = prefs.getBoolean("canvas_show_visualizer", true),
+            canvasPreferSpotifyArt = prefs.getBoolean("canvas_prefer_spotify_art", true),
         )
     }
 
@@ -61,6 +72,13 @@ class SettingsStore(context: Context) {
             .putBoolean("gdrive_auto_sync_log", s.gdriveAutoSyncLog)
             .putLong("gdrive_max_cache_mb", s.gdriveMaxCacheMb)
             .putBoolean("auto_check_updates", s.autoCheckUpdates)
+            .putString("home_layout_json", s.homeLayoutJson)
+            .putString("spotify_client_id", s.spotifyClientId)
+            .putString("spotify_client_secret", s.spotifyClientSecret)
+            .putBoolean("canvas_enabled", s.canvasEnabled)
+            .putString("canvas_style", s.canvasStyle)
+            .putBoolean("canvas_show_visualizer", s.canvasShowVisualizer)
+            .putBoolean("canvas_prefer_spotify_art", s.canvasPreferSpotifyArt)
             .apply {
                 if (s.customIconPath == null) remove("custom_icon_path")
                 else putString("custom_icon_path", s.customIconPath)
@@ -121,5 +139,68 @@ class SettingsStore(context: Context) {
 
     private fun SharedPreferences.Editor.putNullableString(key: String, value: String?) {
         if (value == null) remove(key) else putString(key, value)
+    }
+
+    companion object {
+        fun encodeHomeLayout(cfg: HomeLayoutConfig): String {
+            val sectionsArr = JSONArray()
+            for (sec in cfg.sections) {
+                sectionsArr.put(
+                    JSONObject().apply {
+                        put("id", sec.id)
+                        put("visible", sec.visible)
+                    }
+                )
+            }
+            val pinnedArr = JSONArray()
+            for (id in cfg.pinnedPlaylistIds) pinnedArr.put(id)
+
+            return JSONObject().apply {
+                put("sections", sectionsArr)
+                put("pinnedPlaylistIds", pinnedArr)
+                put("customHeading", cfg.customHeading)
+                put("showHeroStats", cfg.showHeroStats)
+            }.toString()
+        }
+
+        fun decodeHomeLayout(raw: String?): HomeLayoutConfig {
+            if (raw.isNullOrBlank()) return HomeLayoutConfig()
+            return runCatching {
+                val obj = JSONObject(raw)
+                val secArr = obj.optJSONArray("sections")
+                val parsedSections = ArrayList<HomeSectionConfig>()
+                val seen = HashSet<String>()
+                if (secArr != null) {
+                    for (i in 0 until secArr.length()) {
+                        val item = secArr.optJSONObject(i) ?: continue
+                        val id = item.optString("id").trim()
+                        if (id.isNotEmpty() && seen.add(id)) {
+                            parsedSections += HomeSectionConfig(
+                                id = id,
+                                visible = item.optBoolean("visible", true),
+                            )
+                        }
+                    }
+                }
+                for (def in HomeLayoutConfig.DEFAULT_SECTIONS) {
+                    if (seen.add(def.id)) parsedSections += def
+                }
+
+                val pinnedArr = obj.optJSONArray("pinnedPlaylistIds")
+                val pinned = ArrayList<Long>()
+                if (pinnedArr != null) {
+                    for (i in 0 until pinnedArr.length()) {
+                        pinned += pinnedArr.optLong(i)
+                    }
+                }
+
+                HomeLayoutConfig(
+                    sections = if (parsedSections.isEmpty()) HomeLayoutConfig.DEFAULT_SECTIONS else parsedSections,
+                    pinnedPlaylistIds = pinned,
+                    customHeading = obj.optString("customHeading", ""),
+                    showHeroStats = obj.optBoolean("showHeroStats", true),
+                )
+            }.getOrDefault(HomeLayoutConfig())
+        }
     }
 }

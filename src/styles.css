@@ -2391,3 +2391,252 @@ kbd {
     overflow-x: auto;
   }
 }
+
+/* ---------- Editable Home & Playlist Covers ---------- */
+
+.home-editor-panel {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.home-editor-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.home-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.home-editor-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 12px 14px;
+}
+
+.home-section-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shelf-scroll.compact {
+  gap: 10px;
+}
+
+.shelf-card.compact {
+  width: 144px;
+  padding: 10px;
+  border-radius: 18px;
+}
+
+.cover-edit-chip {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(12, 14, 22, 0.82);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  z-index: 2;
+}
+
+.editable-cover {
+  position: relative;
+  cursor: pointer;
+}
+
+.editable-cover-badge {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  border-radius: 999px;
+  background: rgba(12, 14, 22, 0.82);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0.92;
+}
+
+/* ---------- Audio Canvas & Fullscreen Theater ---------- */
+
+.audio-canvas-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.audio-canvas-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.audio-canvas-media.soft {
+  filter: blur(22px) saturate(1.25) brightness(0.6);
+  transform: scale(1.08);
+}
+
+.audio-canvas-media.sharp {
+  filter: brightness(0.55) saturate(1.15);
+}
+
+.audio-canvas-bg {
+  position: absolute;
+  inset: -48px;
+  background-size: cover;
+  background-position: center;
+  transition: background-image 0.6s ease, opacity 0.4s ease;
+}
+
+.audio-canvas-bg.motion-blur {
+  filter: blur(68px) saturate(1.45);
+}
+
+.audio-canvas-bg.motion-sharp {
+  filter: blur(12px) saturate(1.25) brightness(0.68);
+}
+
+.audio-canvas-bg.animating {
+  animation: symphoCanvasDrift 26s ease-in-out infinite alternate;
+}
+
+@keyframes symphoCanvasDrift {
+  0% {
+    transform: scale(1.04) translate3d(-1.5%, -1%, 0);
+  }
+  50% {
+    transform: scale(1.12) translate3d(1.5%, 1.2%, 0);
+  }
+  100% {
+    transform: scale(1.06) translate3d(-1%, 1.5%, 0);
+  }
+}
+
+.audio-canvas-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 30% 40%, transparent 10%, rgba(8, 10, 16, 0.52) 95%);
+}
+
+.audio-canvas-scrim.fullscreen {
+  background: linear-gradient(180deg, rgba(8, 10, 16, 0.48) 0%, rgba(8, 10, 16, 0.25) 45%, rgba(8, 10, 16, 0.78) 100%);
+}
+
+.audio-canvas-fx {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-control-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.canvas-style-select {
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+}
+
+.canvas-fullscreen-overlay {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 100%;
+  gap: 20px;
+}
+
+.canvas-fullscreen-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.canvas-fullscreen-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  margin: auto 0;
+}
+
+.np-cover.canvas-hero {
+  width: min(300px, 54vh);
+}
+
+.canvas-fullscreen-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 720px;
+  padding: 0 16px;
+}
+
+.canvas-live-lyric {
+  margin-top: 12px;
+  text-align: center;
+  font-size: 22px;
+  font-weight: 800;
+  color: #ffffff;
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.65);
+}
+
+.canvas-live-lyric-sub {
+  margin-top: 4px;
+  font-size: 14px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.canvas-fullscreen-bottom {
+  max-width: 680px;
+  width: 100%;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 12px;
+}

@@ -15,7 +15,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 class SymphotificDatabase(context: Context) :
-    SQLiteOpenHelper(context, "symphotific.db", null, 1) {
+    SQLiteOpenHelper(context, "symphotific.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -46,7 +46,8 @@ class SymphotificDatabase(context: Context) :
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
                 description TEXT NOT NULL DEFAULT '',
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                cover_path TEXT
             )
             """.trimIndent()
         )
@@ -62,6 +63,16 @@ class SymphotificDatabase(context: Context) :
         )
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS track_canvases (
+                track_path TEXT PRIMARY KEY,
+                media_path TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS favorites (
                 track_path TEXT PRIMARY KEY
             )
@@ -69,7 +80,21 @@ class SymphotificDatabase(context: Context) :
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE playlists ADD COLUMN cover_path TEXT") }
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS track_canvases (
+                    track_path TEXT PRIMARY KEY,
+                    media_path TEXT NOT NULL,
+                    media_type TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
+    }
 
     fun getFavoritePaths(): Set<String> {
         val db = readableDatabase
@@ -222,7 +247,7 @@ class SymphotificDatabase(context: Context) :
         val db = readableDatabase
         val out = ArrayList<Playlist>()
         db.rawQuery(
-            "SELECT id, name, description, created_at FROM playlists ORDER BY created_at DESC",
+            "SELECT id, name, description, created_at, cover_path FROM playlists ORDER BY created_at DESC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -234,16 +259,56 @@ class SymphotificDatabase(context: Context) :
                 ).use { tc ->
                     while (tc.moveToNext()) paths += tc.getString(0)
                 }
+                val rawCover = if (c.isNull(4)) null else c.getString(4)
+                val validCover = rawCover?.takeIf { java.io.File(it).isFile }
                 out += Playlist(
                     id = id,
                     name = c.getString(1),
                     description = c.getString(2),
                     createdAt = c.getLong(3),
                     trackPaths = paths,
+                    coverPath = validCover,
                 )
             }
         }
         return out
+    }
+
+    fun updatePlaylistCover(playlistId: Long, coverPath: String?) {
+        val cv = ContentValues().apply {
+            if (coverPath == null) putNull("cover_path") else put("cover_path", coverPath)
+        }
+        writableDatabase.update("playlists", cv, "id = ?", arrayOf(playlistId.toString()))
+    }
+
+    fun renamePlaylist(playlistId: Long, newName: String) {
+        val trimmed = newName.trim()
+        require(trimmed.isNotEmpty()) { "Playlist name cannot be empty" }
+        val cv = ContentValues().apply { put("name", trimmed) }
+        writableDatabase.update("playlists", cv, "id = ?", arrayOf(playlistId.toString()))
+    }
+
+    fun setTrackCanvas(trackPath: String, mediaPath: String, mediaType: String = "image") {
+        val cv = ContentValues().apply {
+            put("track_path", trackPath)
+            put("media_path", mediaPath)
+            put("media_type", mediaType)
+            put("updated_at", System.currentTimeMillis() / 1000L)
+        }
+        writableDatabase.insertWithOnConflict("track_canvases", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getTrackCanvasPath(trackPath: String): String? {
+        return readableDatabase.rawQuery(
+            "SELECT media_path FROM track_canvases WHERE track_path = ? LIMIT 1",
+            arrayOf(trackPath)
+        ).use { c ->
+            if (c.moveToFirst()) c.getString(0)?.takeIf { java.io.File(it).isFile } else null
+        }
+    }
+
+    fun clearTrackCanvas(trackPath: String) {
+        writableDatabase.delete("track_canvases", "track_path = ?", arrayOf(trackPath))
     }
 
     fun createPlaylist(name: String, description: String = ""): Playlist {

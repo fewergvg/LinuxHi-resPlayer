@@ -77,4 +77,72 @@ object AppIconManager {
 
         return ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
     }
+
+    private fun saveSquarePngFromUri(
+        context: Context,
+        uri: Uri,
+        subDirName: String,
+        filePrefix: String,
+        targetSize: Int,
+    ): File {
+        val raw = context.contentResolver.openInputStream(uri)?.use { ins ->
+            BitmapFactory.decodeStream(ins)
+        } ?: error("Could not decode selected image")
+
+        val crop = computeCenterSquareCrop(raw.width, raw.height)
+        val square = Bitmap.createBitmap(raw, crop[0], crop[1], crop[2], crop[2])
+        val scaled = if (square.width != targetSize || square.height != targetSize) {
+            Bitmap.createScaledBitmap(square, targetSize, targetSize, true)
+        } else {
+            square
+        }
+
+        val dir = File(context.filesDir, subDirName).apply { mkdirs() }
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith(filePrefix) && f.name.endsWith(".png")) {
+                f.delete()
+            }
+        }
+        val outFile = File(dir, "${filePrefix}${System.currentTimeMillis()}.png")
+        FileOutputStream(outFile).use { fos ->
+            check(scaled.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                "Failed encoding PNG"
+            }
+        }
+        if (scaled != square) scaled.recycle()
+        if (square != raw) square.recycle()
+        raw.recycle()
+        return outFile
+    }
+
+    fun savePlaylistCoverFromUri(context: Context, playlistId: Long, uri: Uri): File {
+        return saveSquarePngFromUri(
+            context = context,
+            uri = uri,
+            subDirName = "playlist_covers",
+            filePrefix = "playlist_${playlistId}_",
+            targetSize = 640,
+        )
+    }
+
+    fun clearPlaylistCover(context: Context, playlistId: Long) {
+        val dir = File(context.filesDir, "playlist_covers")
+        val prefix = "playlist_${playlistId}_"
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith(prefix)) {
+                f.delete()
+            }
+        }
+    }
+
+    fun saveTrackCanvasImageFromUri(context: Context, trackPath: String, uri: Uri): File {
+        val hash = trackPath.hashCode().toUInt().toString(16)
+        return saveSquarePngFromUri(
+            context = context,
+            uri = uri,
+            subDirName = "track_canvases",
+            filePrefix = "canvas_${hash}_",
+            targetSize = 720,
+        )
+    }
 }

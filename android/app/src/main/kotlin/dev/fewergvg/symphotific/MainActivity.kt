@@ -38,6 +38,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var pendingPlaylistCoverId: Long? = null
+    private val pickPlaylistCoverLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        val pid = pendingPlaylistCoverId
+        pendingPlaylistCoverId = null
+        if (uri != null && pid != null) {
+            viewModel.setPlaylistCoverFromUri(pid, uri)
+        }
+    }
+
+    private var pendingCanvasTrackPath: String? = null
+    private val pickTrackCanvasLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        val path = pendingCanvasTrackPath
+        pendingCanvasTrackPath = null
+        if (uri != null && path != null) {
+            viewModel.setCustomTrackCanvasFromUri(path, uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         hasAudioPermission.value = checkAudioPermission()
@@ -56,6 +78,14 @@ class MainActivity : ComponentActivity() {
                     hasMediaPermission = hasAudioPermission.value,
                     onRequestPermissions = { requestNeededPermissions() },
                     onPickCustomIcon = { pickIconLauncher.launch("image/*") },
+                    onPickPlaylistCover = { pid ->
+                        pendingPlaylistCoverId = pid
+                        pickPlaylistCoverLauncher.launch("image/*")
+                    },
+                    onPickTrackCanvas = { path ->
+                        pendingCanvasTrackPath = path
+                        pickTrackCanvasLauncher.launch("image/*")
+                    },
                 )
             }
         }

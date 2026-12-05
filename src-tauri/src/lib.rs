@@ -6,14 +6,15 @@ mod library;
 mod lyrics;
 mod models;
 mod mpris;
+mod spotify;
 mod updater;
 
 use audio::AudioEngine;
 use models::{
     AppSettings, AudioDevice, EqualizerSettings, GDriveBackupResult, GDriveCredentials, GDriveItem,
     GDriveRestoreResult, GDriveStatus, GDriveSyncResult, LastFmAuthToken, LastFmStatus,
-    ListeningLogEntry, LyricsPayload, PipeWireStatus, PlaybackState, Playlist, Track,
-    TrackTechnicalInfo, UpdateInfo,
+    ListeningLogEntry, LyricsPayload, PipeWireStatus, PlaybackState, Playlist, SpotifyTrackVisual,
+    Track, TrackTechnicalInfo, UpdateInfo,
 };
 use mpris::MprisHandle;
 use std::process::Command;
@@ -96,14 +97,17 @@ fn apply_window_icon(app: &AppHandle, path: &std::path::Path) -> Result<(), Stri
     Ok(())
 }
 
-#[tauri::command]
-async fn pick_and_set_custom_app_icon(app: AppHandle) -> Result<Option<String>, String> {
-    let picked = tokio::task::spawn_blocking(|| {
+async fn pick_local_file(
+    title: &'static str,
+    zenity_filter: &'static str,
+    kdialog_filter: &'static str,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
         if let Ok(out) = Command::new("zenity")
             .args([
                 "--file-selection",
-                "--title=Select Custom App Icon",
-                "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP",
+                &format!("--title={}", title),
+                &format!("--file-filter={}", zenity_filter),
             ])
             .output()
         {
@@ -118,7 +122,7 @@ async fn pick_and_set_custom_app_icon(app: AppHandle) -> Result<Option<String>, 
         }
 
         if let Ok(out) = Command::new("kdialog")
-            .args(["--getopenfilename", ".", "*.png *.jpg *.jpeg *.webp|Image Files"])
+            .args(["--getopenfilename", ".", kdialog_filter])
             .output()
         {
             if out.status.success() {
@@ -134,9 +138,18 @@ async fn pick_and_set_custom_app_icon(app: AppHandle) -> Result<Option<String>, 
         Err("Neither zenity nor kdialog is installed.".to_string())
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())?
+}
 
-    let Some(source_str) = picked else {
+#[tauri::command]
+async fn pick_and_set_custom_app_icon(app: AppHandle) -> Result<Option<String>, String> {
+    let Some(source_str) = pick_local_file(
+        "Select Custom App Icon",
+        "Images | *.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP",
+        "*.png *.jpg *.jpeg *.webp|Image Files",
+    )
+    .await?
+    else {
         return Ok(None);
     };
     let source_path = std::path::PathBuf::from(source_str);
@@ -369,6 +382,95 @@ fn add_tracks_to_playlist(playlist_id: i64, paths: Vec<String>) -> Result<(), St
 #[tauri::command]
 fn remove_track_from_playlist(playlist_id: i64, path: String) -> Result<(), String> {
     library::remove_track_from_playlist(playlist_id, &path)
+}
+
+#[tauri::command]
+async fn pick_and_set_playlist_cover(playlist_id: i64) -> Result<Option<String>, String> {
+    let Some(source_str) = pick_local_file(
+        "Select Playlist Cover Image",
+        "Images | *.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP",
+        "*.png *.jpg *.jpeg *.webp|Image Files",
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let source_path = std::path::PathBuf::from(source_str);
+    let saved = tokio::task::spawn_blocking(move || {
+        library::set_playlist_cover_from_file(playlist_id, &source_path)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(Some(saved))
+}
+
+#[tauri::command]
+fn reset_playlist_cover(playlist_id: i64) -> Result<(), String> {
+    library::reset_playlist_cover(playlist_id)
+}
+
+// ---------- Spotify Web API & Audio Canvas ----------
+
+#[tauri::command]
+async fn spotify_test_connection(client_id: String, client_secret: String) -> Result<String, String> {
+    spotify::test_spotify_credentials(&client_id, &client_secret).await
+}
+
+#[tauri::command]
+async fn get_track_canvas_visual(
+    track_path: String,
+    title: String,
+    artist: String,
+    album: String,
+) -> Result<SpotifyTrackVisual, String> {
+    let settings = library::load_app_settings();
+    if !settings.spotify_canvas.enabled {
+        return Ok(SpotifyTrackVisual::default());
+    }
+    spotify::fetch_track_visual(
+        &track_path,
+        &title,
+        &artist,
+        &album,
+        &settings.spotify_canvas.client_id,
+        &settings.spotify_canvas.client_secret,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn pick_and_set_track_canvas(track_path: String) -> Result<Option<SpotifyTrackVisual>, String> {
+    let Some(source_str) = pick_local_file(
+        "Select Canvas Video / Animated Artwork",
+        "Media | *.mp4 *.webm *.mov *.m4v *.gif *.png *.jpg *.jpeg *.webp *.MP4 *.WEBM *.GIF *.PNG *.JPG",
+        "*.mp4 *.webm *.mov *.gif *.png *.jpg *.jpeg *.webp|Video or Image Files",
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let source_path = std::path::PathBuf::from(source_str);
+    let track_clone = track_path.clone();
+    tokio::task::spawn_blocking(move || library::set_track_canvas_from_file(&track_clone, &source_path))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let settings = library::load_app_settings();
+    let visual = spotify::fetch_track_visual(
+        &track_path,
+        "",
+        "",
+        "",
+        &settings.spotify_canvas.client_id,
+        &settings.spotify_canvas.client_secret,
+    )
+    .await?;
+    Ok(Some(visual))
+}
+
+#[tauri::command]
+fn clear_track_canvas(track_path: String) -> Result<(), String> {
+    library::clear_track_canvas(&track_path)
 }
 
 // ---------- Lyrics ----------
@@ -826,6 +928,12 @@ pub fn run() {
             delete_playlist,
             add_tracks_to_playlist,
             remove_track_from_playlist,
+            pick_and_set_playlist_cover,
+            reset_playlist_cover,
+            spotify_test_connection,
+            get_track_canvas_visual,
+            pick_and_set_track_canvas,
+            clear_track_canvas,
             get_lyrics,
             fetch_online_lyrics,
             save_lyrics_offset,

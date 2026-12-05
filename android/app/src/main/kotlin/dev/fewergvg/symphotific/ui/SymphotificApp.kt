@@ -1,6 +1,13 @@
 package dev.fewergvg.symphotific.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,18 +36,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
@@ -59,6 +71,8 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -98,8 +112,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import dev.fewergvg.symphotific.R
@@ -118,16 +138,24 @@ import dev.fewergvg.symphotific.model.AppSettings
 import dev.fewergvg.symphotific.model.DriveItem
 import dev.fewergvg.symphotific.model.DriveStatus
 import dev.fewergvg.symphotific.model.GEMINI_MODELS
+import dev.fewergvg.symphotific.model.HomeLayoutConfig
+import dev.fewergvg.symphotific.model.HomeSectionConfig
 import dev.fewergvg.symphotific.model.ListeningLogEntry
 import dev.fewergvg.symphotific.model.LyricsData
 import dev.fewergvg.symphotific.model.Playlist
+import dev.fewergvg.symphotific.model.SpotifyTrackVisual
 import dev.fewergvg.symphotific.model.TRANSLATION_LANGUAGES
 import dev.fewergvg.symphotific.model.ThemeMode
 import dev.fewergvg.symphotific.model.Track
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 private enum class SymphoTab(val label: String) {
+    HOME("Home"),
     LIBRARY("Library"),
     PLAYER("Player"),
     DRIVE("Drive"),
@@ -141,10 +169,13 @@ fun SymphotificApp(
     hasMediaPermission: Boolean,
     onRequestPermissions: () -> Unit,
     onPickCustomIcon: () -> Unit,
+    onPickPlaylistCover: (Long) -> Unit,
+    onPickTrackCanvas: (String) -> Unit,
 ) {
     val settings by vm.settings.collectAsState()
     val tracks by vm.tracks.collectAsState()
     val playlists by vm.playlists.collectAsState()
+    val homeLayout by vm.homeLayout.collectAsState()
     val log by vm.listeningLog.collectAsState()
     val driveStatus by vm.driveStatus.collectAsState()
     val syncingLog by vm.syncingLog.collectAsState()
@@ -155,6 +186,9 @@ fun SymphotificApp(
     val lyrics by vm.lyrics.collectAsState()
     val lyricsLoading by vm.lyricsLoading.collectAsState()
     val aiLyricsLoading by vm.aiLyricsLoading.collectAsState()
+    val currentCanvasVisual by vm.currentCanvasVisual.collectAsState()
+    val spotifyTesting by vm.spotifyTesting.collectAsState()
+    val spotifyTestMessage by vm.spotifyTestMessage.collectAsState()
     val toast by vm.toast.collectAsState()
     val authBusy by vm.authBusy.collectAsState()
     val authError by vm.authError.collectAsState()
@@ -164,7 +198,8 @@ fun SymphotificApp(
     val updatingApp by vm.updatingApp.collectAsState()
     val updateProgress by vm.updateProgress.collectAsState()
 
-    var currentTab by remember { mutableStateOf(SymphoTab.LIBRARY) }
+    var currentTab by remember { mutableStateOf(SymphoTab.HOME) }
+    var openPlaylistInLibraryId by remember { mutableStateOf<Long?>(null) }
     var updateBannerDismissed by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val customIconBitmap: ImageBitmap? = remember(settings.customIconPath) {
@@ -193,6 +228,12 @@ fun SymphotificApp(
                 }
                 NavigationBar {
                     NavigationBarItem(
+                        selected = currentTab == SymphoTab.HOME,
+                        onClick = { currentTab = SymphoTab.HOME },
+                        icon = { Icon(Icons.Default.Home, contentDescription = null) },
+                        label = { Text("Home") },
+                    )
+                    NavigationBarItem(
                         selected = currentTab == SymphoTab.LIBRARY,
                         onClick = { currentTab = SymphoTab.LIBRARY },
                         icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
@@ -209,12 +250,6 @@ fun SymphotificApp(
                         onClick = { currentTab = SymphoTab.DRIVE },
                         icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
                         label = { Text("Drive") },
-                    )
-                    NavigationBarItem(
-                        selected = currentTab == SymphoTab.LOG,
-                        onClick = { currentTab = SymphoTab.LOG },
-                        icon = { Icon(Icons.Default.History, contentDescription = null) },
-                        label = { Text("Log") },
                     )
                     NavigationBarItem(
                         selected = currentTab == SymphoTab.SETTINGS,
@@ -272,18 +307,45 @@ fun SymphotificApp(
             }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (currentTab) {
+                SymphoTab.HOME -> HomeScreen(
+                    tracks = tracks,
+                    playlists = playlists,
+                    listeningLog = log,
+                    homeLayout = homeLayout,
+                    currentTrack = playback.currentTrack,
+                    customIconBitmap = customIconBitmap,
+                    onUpdateHomeLayout = { vm.updateHomeLayout(it) },
+                    onResetHomeLayout = { vm.resetHomeLayout() },
+                    onScan = { vm.scanLocalLibrary() },
+                    onOpenLog = { currentTab = SymphoTab.LOG },
+                    onPlayList = { list, idx -> vm.playerController.playList(list, idx) },
+                    onPlayPlaylist = { pl -> vm.playPlaylist(pl, 0) },
+                    onOpenPlaylist = { pid ->
+                        openPlaylistInLibraryId = pid
+                        currentTab = SymphoTab.LIBRARY
+                    },
+                    onPickPlaylistCover = onPickPlaylistCover,
+                    onToggleFavorite = { vm.toggleFavorite(it) },
+                )
+
                 SymphoTab.LIBRARY -> LibraryScreen(
                     tracks = tracks,
                     playlists = playlists,
+                    initialSelectedPlaylistId = openPlaylistInLibraryId,
+                    onConsumedInitialPlaylist = { openPlaylistInLibraryId = null },
                     currentTrack = playback.currentTrack,
                     customIconBitmap = customIconBitmap,
                     hasPermission = hasMediaPermission,
                     onRequestPermission = onRequestPermissions,
                     onScan = { vm.scanLocalLibrary() },
+                    onOpenLog = { currentTab = SymphoTab.LOG },
                     onPlayList = { list, idx -> vm.playerController.playList(list, idx) },
                     onToggleFavorite = { vm.toggleFavorite(it) },
                     onCreatePlaylist = { vm.createPlaylist(it) },
                     onDeletePlaylist = { vm.deletePlaylist(it) },
+                    onRenamePlaylist = { pid, name -> vm.renamePlaylist(pid, name) },
+                    onPickPlaylistCover = onPickPlaylistCover,
+                    onResetPlaylistCover = { vm.resetPlaylistCover(it) },
                     onAddTrackToPlaylist = { pid, path -> vm.addTrackToPlaylist(pid, path) },
                     onRemoveTrackFromPlaylist = { pid, path -> vm.removeTrackFromPlaylist(pid, path) },
                     onPlayPlaylist = { pl, idx -> vm.playPlaylist(pl, idx) },
@@ -296,6 +358,10 @@ fun SymphotificApp(
                     lyricsLoading = lyricsLoading,
                     aiLyricsLoading = aiLyricsLoading,
                     settings = settings,
+                    canvasVisual = currentCanvasVisual,
+                    onUpdateSettings = { vm.updateSettings(it) },
+                    onPickTrackCanvas = onPickTrackCanvas,
+                    onClearTrackCanvas = { vm.clearCustomTrackCanvas(it) },
                     onTogglePause = { vm.playerController.togglePause() },
                     onNext = { vm.playerController.playNext(false) },
                     onPrev = { vm.playerController.playPrevious() },
@@ -358,6 +424,9 @@ fun SymphotificApp(
                     checkingUpdates = checkingUpdates,
                     updatingApp = updatingApp,
                     updateProgress = updateProgress,
+                    spotifyTesting = spotifyTesting,
+                    spotifyTestMessage = spotifyTestMessage,
+                    onTestSpotify = { vm.testSpotifyConnection() },
                     onCheckForUpdates = { vm.checkForUpdates(silent = false) },
                     onInstallUpdate = { vm.installAvailableUpdate() },
                     onUpdateSettings = { vm.updateSettings(it) },
@@ -420,18 +489,485 @@ private fun MiniPlayerBar(
 }
 
 @Composable
+private fun PlaylistCoverBox(
+    coverPath: String?,
+    sizeDp: Int,
+    modifier: Modifier = Modifier,
+) {
+    val bmp: ImageBitmap? = remember(coverPath) {
+        coverPath?.let { p -> runCatching { BitmapFactory.decodeFile(p)?.asImageBitmap() }.getOrNull() }
+    }
+    Box(
+        modifier = modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.primaryContainer),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = "Playlist Cover",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(
+                Icons.AutoMirrored.Filled.QueueMusic,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.size((sizeDp * 0.48f).dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeScreen(
+    tracks: List<Track>,
+    playlists: List<Playlist>,
+    listeningLog: List<ListeningLogEntry>,
+    homeLayout: HomeLayoutConfig,
+    currentTrack: Track?,
+    customIconBitmap: ImageBitmap?,
+    onUpdateHomeLayout: (HomeLayoutConfig) -> Unit,
+    onResetHomeLayout: () -> Unit,
+    onScan: () -> Unit,
+    onOpenLog: () -> Unit,
+    onPlayList: (List<Track>, Int) -> Unit,
+    onPlayPlaylist: (Playlist) -> Unit,
+    onOpenPlaylist: (Long) -> Unit,
+    onPickPlaylistCover: (Long) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+) {
+    var editMode by remember { mutableStateOf(false) }
+
+    val sectionLabels = remember {
+        mapOf(
+            "hero" to "Greeting & Header",
+            "playlists" to "Playlists Shelf",
+            "quick_picks" to "Quick Picks",
+            "recently_played" to "Recently Played",
+            "favorites" to "Liked Songs",
+            "hires_tracks" to "Hi-Res Lossless Showcase",
+        )
+    }
+
+    val sections = remember(homeLayout.sections) {
+        val list = homeLayout.sections.toMutableList()
+        val seen = list.map { it.id }.toHashSet()
+        HomeLayoutConfig.DEFAULT_SECTIONS.forEach { def ->
+            if (seen.add(def.id)) list += def
+        }
+        list
+    }
+
+    val displayedPlaylists = remember(playlists, homeLayout.pinnedPlaylistIds) {
+        if (homeLayout.pinnedPlaylistIds.isEmpty()) playlists
+        else {
+            val byId = playlists.associateBy { it.id }
+            homeLayout.pinnedPlaylistIds.mapNotNull { byId[it] }
+        }
+    }
+
+    val quickPicks = remember(tracks) {
+        val favs = tracks.filter { it.isFavorite }
+        val hires = tracks.filter { it.isHiRes }
+        val seen = HashSet<String>()
+        val out = ArrayList<Track>()
+        for (pool in listOf(favs, hires, tracks)) {
+            for (t in pool) {
+                if (out.size >= 10) break
+                if (seen.add(t.path)) out += t
+            }
+        }
+        out
+    }
+
+    val recentTracks = remember(listeningLog, tracks) {
+        val trackMap = tracks.associateBy { it.path }
+        val seen = HashSet<String>()
+        listeningLog.mapNotNull { e ->
+            if (!seen.add(e.trackPath)) null
+            else trackMap[e.trackPath] ?: Track(
+                path = e.trackPath,
+                title = e.title,
+                artist = e.artist,
+                album = e.album,
+                albumArtist = e.albumArtist,
+                durationMs = e.durationMs,
+                sampleRate = e.sampleRate,
+                bitDepth = e.bitDepth,
+                format = e.format.ifBlank { "AUDIO" },
+                coverUri = e.coverPath,
+            )
+        }.take(10)
+    }
+
+    val favTracks = remember(tracks) { tracks.filter { it.isFavorite }.take(10) }
+    val hiResTracks = remember(tracks) { tracks.filter { it.isHiRes }.take(12) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Top Utility Row
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            if (customIconBitmap != null) {
+                Image(
+                    bitmap = customIconBitmap,
+                    contentDescription = "Symphotific",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)),
+                )
+            } else {
+                Image(
+                    painter = painterResource(R.drawable.symphotific_base_icon),
+                    contentDescription = "Symphotific",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Symphotific", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("by fewergvg", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onOpenLog) {
+                Icon(Icons.Default.History, contentDescription = "Listening Log")
+            }
+            IconButton(onClick = onScan) {
+                Icon(Icons.Default.Refresh, contentDescription = "Rescan library")
+            }
+            FilledTonalButton(
+                onClick = { editMode = !editMode },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Icon(if (editMode) Icons.Default.Check else Icons.Default.Edit, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (editMode) "Done" else "Edit")
+            }
+        }
+
+        if (editMode) {
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Customize Home Screen", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = onResetHomeLayout) {
+                            Icon(Icons.Default.RestartAlt, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Reset")
+                        }
+                    }
+                    OutlinedTextField(
+                        value = homeLayout.customHeading,
+                        onValueChange = { onUpdateHomeLayout(homeLayout.copy(customHeading = it)) },
+                        label = { Text("Custom Home Heading (blank = default)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Show Library Stats Banner", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = homeLayout.showHeroStats,
+                            onCheckedChange = { onUpdateHomeLayout(homeLayout.copy(showHeroStats = it)) },
+                        )
+                    }
+                    HorizontalDivider()
+                    Text("Sections Order & Visibility", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    sections.forEachIndexed { idx, sec ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(sectionLabels[sec.id] ?: sec.id, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                            IconButton(enabled = idx > 0, onClick = {
+                                val next = sections.toMutableList()
+                                val item = next.removeAt(idx)
+                                next.add(idx - 1, item)
+                                onUpdateHomeLayout(homeLayout.copy(sections = next))
+                            }) {
+                                Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(enabled = idx < sections.lastIndex, onClick = {
+                                val next = sections.toMutableList()
+                                val item = next.removeAt(idx)
+                                next.add(idx + 1, item)
+                                onUpdateHomeLayout(homeLayout.copy(sections = next))
+                            }) {
+                                Icon(Icons.Default.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = {
+                                val next = sections.map {
+                                    if (it.id == sec.id) it.copy(visible = !it.visible) else it
+                                }
+                                onUpdateHomeLayout(homeLayout.copy(sections = next))
+                            }) {
+                                Icon(
+                                    if (sec.visible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                    contentDescription = "Toggle visibility",
+                                    tint = if (sec.visible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    if (playlists.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text(
+                            "Pinned Playlists (${if (homeLayout.pinnedPlaylistIds.isEmpty()) "Showing All" else "${homeLayout.pinnedPlaylistIds.size} pinned"})",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(playlists) { pl ->
+                                val pinned = pl.id in homeLayout.pinnedPlaylistIds
+                                FilterChip(
+                                    selected = pinned,
+                                    onClick = {
+                                        val nextPinned = if (pinned) {
+                                            homeLayout.pinnedPlaylistIds.filterNot { it == pl.id }
+                                        } else {
+                                            homeLayout.pinnedPlaylistIds + pl.id
+                                        }
+                                        onUpdateHomeLayout(homeLayout.copy(pinnedPlaylistIds = nextPinned))
+                                    },
+                                    label = { Text(pl.name) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        sections.filter { it.visible }.forEach { sec ->
+            when (sec.id) {
+                "hero" -> {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                homeLayout.customHeading.trim().ifEmpty { "Welcome back to Symphotific" },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            if (homeLayout.showHeroStats) {
+                                Text(
+                                    "${tracks.size} local tracks • ${hiResTracks.size} Hi-Res • ${playlists.size} playlists",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = tracks.isNotEmpty(),
+                                    onClick = { onPlayList(tracks.shuffled(), 0) },
+                                ) {
+                                    Icon(Icons.Default.Shuffle, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Shuffle All")
+                                }
+                                FilledTonalButton(onClick = onOpenLog) {
+                                    Icon(Icons.Default.History, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Log")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "playlists" -> {
+                    if (displayedPlaylists.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (homeLayout.pinnedPlaylistIds.isEmpty()) "Your Playlists" else "Pinned Playlists",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(displayedPlaylists) { pl ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                    modifier = Modifier.width(156.dp).clickable { onOpenPlaylist(pl.id) },
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Box(modifier = Modifier.fillMaxWidth()) {
+                                            PlaylistCoverBox(coverPath = pl.coverPath, sizeDp = 136)
+                                            IconButton(
+                                                onClick = { onPlayPlaylist(pl) },
+                                                modifier = Modifier.align(Alignment.BottomEnd),
+                                            ) {
+                                                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary) {
+                                                    Icon(
+                                                        Icons.Default.PlayArrow,
+                                                        contentDescription = "Play playlist",
+                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.padding(6.dp).size(18.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (editMode) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                                    modifier = Modifier.align(Alignment.TopEnd).clickable { onPickPlaylistCover(pl.id) },
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Image,
+                                                        contentDescription = "Set cover",
+                                                        modifier = Modifier.padding(6.dp).size(16.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(pl.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${pl.trackCount} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "quick_picks" -> {
+                    if (quickPicks.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Quick Picks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { onPlayList(quickPicks, 0) }) { Text("Play all") }
+                        }
+                        quickPicks.take(5).forEachIndexed { idx, t ->
+                            HomeCompactTrackRow(
+                                track = t,
+                                active = currentTrack?.path == t.path,
+                                onPlay = { onPlayList(quickPicks, idx) },
+                                onToggleFav = { onToggleFavorite(t.path) },
+                            )
+                        }
+                    }
+                }
+
+                "recently_played" -> {
+                    if (recentTracks.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Recently Played", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { onPlayList(recentTracks, 0) }) { Text("Play all") }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            itemsIndexed(recentTracks) { idx, t ->
+                                HomeHorizontalTrackCard(t) { onPlayList(recentTracks, idx) }
+                            }
+                        }
+                    }
+                }
+
+                "favorites" -> {
+                    if (favTracks.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Liked Songs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { onPlayList(favTracks, 0) }) { Text("Play all") }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            itemsIndexed(favTracks) { idx, t ->
+                                HomeHorizontalTrackCard(t) { onPlayList(favTracks, idx) }
+                            }
+                        }
+                    }
+                }
+
+                "hires_tracks" -> {
+                    if (hiResTracks.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Hi-Res Lossless", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { onPlayList(hiResTracks, 0) }) { Text("Play all") }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            itemsIndexed(hiResTracks) { idx, t ->
+                                HomeHorizontalTrackCard(t) { onPlayList(hiResTracks, idx) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeHorizontalTrackCard(track: Track, onClick: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = Modifier.width(152.dp).clickable { onClick() },
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.MusicNote, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+            Text(track.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.5.sp)
+            Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(track.specLabel(), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun HomeCompactTrackRow(
+    track: Track,
+    active: Boolean,
+    onPlay: () -> Unit,
+    onToggleFav: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        modifier = Modifier.fillMaxWidth().clickable { onPlay() },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Icon(Icons.Default.MusicNote, null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${track.artist} • ${track.specLabel()}", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = onToggleFav) {
+                Icon(
+                    if (track.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Favorite",
+                    tint = if (track.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun LibraryScreen(
     tracks: List<Track>,
     playlists: List<Playlist>,
+    initialSelectedPlaylistId: Long?,
+    onConsumedInitialPlaylist: () -> Unit,
     currentTrack: Track?,
     customIconBitmap: ImageBitmap?,
     hasPermission: Boolean,
     onRequestPermission: () -> Unit,
     onScan: () -> Unit,
+    onOpenLog: () -> Unit,
     onPlayList: (List<Track>, Int) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onCreatePlaylist: (String) -> Unit,
     onDeletePlaylist: (Long) -> Unit,
+    onRenamePlaylist: (Long, String) -> Unit,
+    onPickPlaylistCover: (Long) -> Unit,
+    onResetPlaylistCover: (Long) -> Unit,
     onAddTrackToPlaylist: (Long, String) -> Unit,
     onRemoveTrackFromPlaylist: (Long, String) -> Unit,
     onPlayPlaylist: (Playlist, Int) -> Unit,
@@ -441,6 +977,18 @@ private fun LibraryScreen(
     var search by remember { mutableStateOf("") }
     var selectedPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showRenameDialog by remember { mutableStateOf<Playlist?>(null) }
+
+    LaunchedEffect(initialSelectedPlaylistId, playlists) {
+        if (initialSelectedPlaylistId != null) {
+            val found = playlists.firstOrNull { it.id == initialSelectedPlaylistId }
+            if (found != null) {
+                selectedPlaylist = found
+                subTab = 1
+            }
+            onConsumedInitialPlaylist()
+        }
+    }
 
     val syncedSelectedPlaylist = selectedPlaylist?.let { sp ->
         playlists.firstOrNull { it.id == sp.id } ?: sp
@@ -453,9 +1001,18 @@ private fun LibraryScreen(
                 IconButton(onClick = { selectedPlaylist = null }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
+                PlaylistCoverBox(
+                    coverPath = syncedSelectedPlaylist.coverPath,
+                    sizeDp = 52,
+                    modifier = Modifier.clickable { onPickPlaylistCover(syncedSelectedPlaylist.id) },
+                )
+                Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(syncedSelectedPlaylist.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(syncedSelectedPlaylist.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${plTracks.size} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = { showRenameDialog = syncedSelectedPlaylist }) {
+                    Icon(Icons.Default.Edit, contentDescription = "Rename playlist")
                 }
                 IconButton(onClick = {
                     onDeletePlaylist(syncedSelectedPlaylist.id)
@@ -464,19 +1021,37 @@ private fun LibraryScreen(
                     Icon(Icons.Default.Delete, contentDescription = "Delete playlist")
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = plTracks.isNotEmpty(), onClick = { onPlayPlaylist(syncedSelectedPlaylist, 0) }) {
-                    Icon(Icons.Default.PlayArrow, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Play All")
+            Spacer(Modifier.height(10.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Button(enabled = plTracks.isNotEmpty(), onClick = { onPlayPlaylist(syncedSelectedPlaylist, 0) }) {
+                        Icon(Icons.Default.PlayArrow, null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Play All")
+                    }
                 }
-                FilledTonalButton(enabled = plTracks.isNotEmpty(), onClick = {
-                    onPlayList(plTracks.shuffled(), 0)
-                }) {
-                    Icon(Icons.Default.Shuffle, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Shuffle")
+                item {
+                    FilledTonalButton(enabled = plTracks.isNotEmpty(), onClick = {
+                        onPlayList(plTracks.shuffled(), 0)
+                    }) {
+                        Icon(Icons.Default.Shuffle, null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Shuffle")
+                    }
+                }
+                item {
+                    OutlinedButton(onClick = { onPickPlaylistCover(syncedSelectedPlaylist.id) }) {
+                        Icon(Icons.Default.Image, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (syncedSelectedPlaylist.coverPath != null) "Change Cover" else "Set Cover")
+                    }
+                }
+                if (syncedSelectedPlaylist.coverPath != null) {
+                    item {
+                        IconButton(onClick = { onResetPlaylistCover(syncedSelectedPlaylist.id) }) {
+                            Icon(Icons.Default.RestartAlt, contentDescription = "Reset cover")
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -495,6 +1070,30 @@ private fun LibraryScreen(
                     )
                 }
             }
+        }
+        if (showRenameDialog != null) {
+            val targetPl = showRenameDialog!!
+            var editName by remember(targetPl.id) { mutableStateOf(targetPl.name) }
+            AlertDialog(
+                onDismissRequest = { showRenameDialog = null },
+                title = { Text("Rename Playlist") },
+                text = {
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { editName = it },
+                        singleLine = true,
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        if (editName.isNotBlank()) {
+                            onRenamePlaylist(targetPl.id, editName)
+                            showRenameDialog = null
+                        }
+                    }) { Text("Save") }
+                },
+                dismissButton = { TextButton(onClick = { showRenameDialog = null }) { Text("Cancel") } },
+            )
         }
         return
     }
@@ -520,6 +1119,9 @@ private fun LibraryScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Symphotific", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Text("${tracks.size} local tracks • by fewergvg", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onOpenLog) {
+                Icon(Icons.Default.History, contentDescription = "Listening Log")
             }
             IconButton(onClick = onScan) {
                 Icon(Icons.Default.Refresh, contentDescription = "Rescan library")
@@ -588,12 +1190,15 @@ private fun LibraryScreen(
                         modifier = Modifier.fillMaxWidth().clickable { selectedPlaylist = pl },
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     ) {
-                        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.AutoMirrored.Filled.QueueMusic, null, tint = MaterialTheme.colorScheme.primary)
+                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            PlaylistCoverBox(coverPath = pl.coverPath, sizeDp = 46)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(pl.name, fontWeight = FontWeight.Bold)
                                 Text("${pl.trackCount} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { onPickPlaylistCover(pl.id) }) {
+                                Icon(Icons.Default.Image, contentDescription = "Set playlist cover")
                             }
                             IconButton(onClick = { onPlayPlaylist(pl, 0) }) {
                                 Icon(Icons.Default.PlayArrow, contentDescription = "Play")
@@ -702,12 +1307,190 @@ private fun TrackListItem(
 }
 
 @Composable
+private fun AudioCanvasStage(
+    track: Track,
+    visual: SpotifyTrackVisual?,
+    settings: AppSettings,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val bgPath = remember(visual?.customCanvasPath, visual?.cachedArtworkPath, settings.canvasPreferSpotifyArt) {
+        visual?.customCanvasPath ?: if (settings.canvasPreferSpotifyArt) visual?.cachedArtworkPath else null
+    }
+    val bgBitmap: ImageBitmap? = remember(bgPath) {
+        bgPath?.let { p -> runCatching { BitmapFactory.decodeFile(p)?.asImageBitmap() }.getOrNull() }
+    }
+
+    val transition = rememberInfiniteTransition(label = "sympho_canvas")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isPlaying) 6000 else 18000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "phase",
+    )
+    val driftScale by transition.animateFloat(
+        initialValue = 1.03f,
+        targetValue = 1.13f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 12000, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "scale",
+    )
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val secondaryColor = MaterialTheme.colorScheme.secondary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFF0E121D)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bgBitmap != null) {
+            Image(
+                bitmap = bgBitmap,
+                contentDescription = track.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (isPlaying && settings.canvasEnabled) {
+                            scaleX = driftScale
+                            scaleY = driftScale
+                        }
+                    },
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.25f),
+                                Color.Black.copy(alpha = 0.65f),
+                            )
+                        )
+                    )
+            )
+        }
+
+        if (settings.canvasEnabled) {
+            val energy = (visual?.energy ?: 0.65).toFloat()
+            val showViz = settings.canvasShowVisualizer && (settings.canvasStyle == "visualizer" || settings.canvasStyle == "aurora" || settings.canvasStyle == "spotify-backdrop")
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                if (settings.canvasStyle != "visualizer") {
+                    val cx = w * (0.5f + 0.22f * cos(phase))
+                    val cy = h * (0.45f + 0.18f * sin(phase * 0.8f))
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(primaryColor.copy(alpha = 0.42f), Color.Transparent),
+                            center = Offset(cx, cy),
+                            radius = maxOf(w, h) * 0.55f,
+                        ),
+                        center = Offset(cx, cy),
+                        radius = maxOf(w, h) * 0.55f,
+                    )
+                    val cx2 = w * (0.5f - 0.2f * sin(phase))
+                    val cy2 = h * (0.6f - 0.15f * cos(phase))
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(secondaryColor.copy(alpha = 0.35f), Color.Transparent),
+                            center = Offset(cx2, cy2),
+                            radius = maxOf(w, h) * 0.48f,
+                        ),
+                        center = Offset(cx2, cy2),
+                        radius = maxOf(w, h) * 0.48f,
+                    )
+                }
+
+                if (settings.canvasStyle == "vinyl-pulse" && isPlaying) {
+                    val center = Offset(w / 2f, h / 2f)
+                    val baseR = minOf(w, h) * 0.18f
+                    for (r in 0..3) {
+                        val frac = ((phase / (2f * PI.toFloat()) + r * 0.25f) % 1f)
+                        drawCircle(
+                            color = tertiaryColor.copy(alpha = (1f - frac) * 0.35f),
+                            radius = baseR + frac * baseR * 1.4f,
+                            center = center,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4f),
+                        )
+                    }
+                }
+
+                if (showViz) {
+                    val bars = 32
+                    val gap = w / (bars * 2.2f)
+                    val barW = (w - gap * (bars + 1)) / bars
+                    val maxH = h * if (settings.canvasStyle == "visualizer") 0.55f else 0.28f
+                    for (i in 0 until bars) {
+                        val env = sin(i.toFloat() / bars * PI).toFloat()
+                        val amp = if (isPlaying) {
+                            (0.2f + 0.8f * abs(sin(phase * 2.4f + i * 0.45f))) * (0.5f + 0.5f * energy) * (0.4f + 0.6f * env)
+                        } else 0.08f
+                        val bh = (maxH * amp).coerceAtLeast(8f)
+                        val x = gap + i * (barW + gap)
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.58f),
+                            topLeft = Offset(x, h - bh - 12f),
+                            size = Size(barW, bh),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                        )
+                    }
+                }
+            }
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(16.dp),
+        ) {
+            if (bgBitmap == null) {
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)) {
+                    Icon(
+                        Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(20.dp).size(42.dp),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+            if (visual?.matched == true) {
+                Surface(shape = RoundedCornerShape(999.dp), color = Color.Black.copy(alpha = 0.55f)) {
+                    Text(
+                        buildString {
+                            append("Spotify Canvas Visual")
+                            visual.tempo?.let { append(" • ${it.toInt()} BPM") }
+                        },
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlayerScreen(
     playback: PlaybackUiState,
     lyrics: LyricsData?,
     lyricsLoading: Boolean,
     aiLyricsLoading: Boolean,
     settings: AppSettings,
+    canvasVisual: SpotifyTrackVisual?,
+    onUpdateSettings: (AppSettings) -> Unit,
+    onPickTrackCanvas: (String) -> Unit,
+    onClearTrackCanvas: (String) -> Unit,
     onTogglePause: () -> Unit,
     onNext: () -> Unit,
     onPrev: () -> Unit,
@@ -729,6 +1512,7 @@ private fun PlayerScreen(
         return
     }
 
+    var viewMode by remember { mutableIntStateOf(if (settings.canvasEnabled) 2 else 0) } // 0 Lyrics, 1 Canvas, 2 Split
     val listState = rememberLazyListState()
     val activeIdx = remember(lyrics, playback.positionMs) {
         val lines = lyrics?.lines.orEmpty()
@@ -779,79 +1563,143 @@ private fun PlayerScreen(
                     },
                 )
             }
+            item {
+                FilterChip(
+                    selected = viewMode == 2,
+                    onClick = { viewMode = 2 },
+                    label = { Text("Canvas + Lyrics") },
+                )
+            }
+            item {
+                FilterChip(
+                    selected = viewMode == 1,
+                    onClick = { viewMode = 1 },
+                    label = { Text("Canvas") },
+                )
+            }
+            item {
+                FilterChip(
+                    selected = viewMode == 0,
+                    onClick = { viewMode = 0 },
+                    label = { Text("Lyrics") },
+                )
+            }
         }
 
-        Spacer(Modifier.height(8.dp))
-        // Synced Lyrics Area + AI Romanization/Translation
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        lyrics?.source ?: "Synced Lyrics",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (lyrics != null) {
-                        TextButton(onClick = onAnnotateAi, enabled = !aiLyricsLoading) {
-                            if (aiLyricsLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(6.dp))
-                            } else {
-                                Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                            }
-                            Text(if (aiLyricsLoading) "Translating..." else "AI Translate")
+        if (viewMode != 0) {
+            Spacer(Modifier.height(8.dp))
+            AudioCanvasStage(
+                track = track,
+                visual = canvasVisual,
+                settings = settings,
+                isPlaying = playback.playing,
+                modifier = if (viewMode == 1) Modifier.weight(1f).fillMaxWidth()
+                else Modifier.fillMaxWidth().height(160.dp),
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    OutlinedButton(
+                        onClick = { onPickTrackCanvas(track.path) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.Default.Image, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (canvasVisual?.customCanvasPath != null) "Change Canvas" else "Custom Canvas", fontSize = 12.sp)
+                    }
+                }
+                if (canvasVisual?.customCanvasPath != null) {
+                    item {
+                        TextButton(onClick = { onClearTrackCanvas(track.path) }) {
+                            Text("Clear", fontSize = 12.sp)
                         }
                     }
                 }
-                HorizontalDivider(modifier = Modifier.padding(bottom = 6.dp))
+                listOf("aurora" to "Aurora", "visualizer" to "Visualizer", "spotify-backdrop" to "Backdrop", "vinyl-pulse" to "Pulse").forEach { (id, label) ->
+                    item {
+                        FilterChip(
+                            selected = settings.canvasStyle == id,
+                            onClick = { onUpdateSettings(settings.copy(canvasEnabled = true, canvasStyle = id)) },
+                            label = { Text(label, fontSize = 12.sp) },
+                        )
+                    }
+                }
+            }
+        }
 
-                when {
-                    lyricsLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                    lyrics == null || lyrics.lines.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("No lyrics found for this track", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    else -> LazyColumn(
-                        state = listState,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(vertical = 24.dp),
-                    ) {
-                        itemsIndexed(lyrics.lines) { idx, line ->
-                            val isCur = idx == activeIdx
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = lyrics.synced) { onSeek(line.startMs) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    text = line.text,
-                                    fontSize = if (isCur) 20.sp else 16.sp,
-                                    fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isCur) MaterialTheme.colorScheme.onSurface
-                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                                )
-                                if (settings.showRomanization && !line.romanization.isNullOrBlank()) {
-                                    Text(
-                                        text = line.romanization,
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (isCur) 0.95f else 0.65f),
-                                    )
+        if (viewMode != 1) {
+            Spacer(Modifier.height(8.dp))
+            // Synced Lyrics Area + AI Romanization/Translation
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            lyrics?.source ?: "Synced Lyrics",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (lyrics != null) {
+                            TextButton(onClick = onAnnotateAi, enabled = !aiLyricsLoading) {
+                                if (aiLyricsLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(6.dp))
+                                } else {
+                                    Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
                                 }
-                                if (settings.showTranslation && !line.translation.isNullOrBlank()) {
+                                Text(if (aiLyricsLoading) "Translating..." else "AI Translate")
+                            }
+                        }
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(bottom = 6.dp))
+
+                    when {
+                        lyricsLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                        lyrics == null || lyrics.lines.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("No lyrics found for this track", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        else -> LazyColumn(
+                            state = listState,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(vertical = 24.dp),
+                        ) {
+                            itemsIndexed(lyrics.lines) { idx, line ->
+                                val isCur = idx == activeIdx
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = lyrics.synced) { onSeek(line.startMs) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
                                     Text(
-                                        text = line.translation,
-                                        fontSize = 12.5.sp,
-                                        color = MaterialTheme.colorScheme.secondary.copy(alpha = if (isCur) 0.95f else 0.7f),
+                                        text = line.text,
+                                        fontSize = if (isCur) 20.sp else 16.sp,
+                                        fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isCur) MaterialTheme.colorScheme.onSurface
+                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                                     )
+                                    if (settings.showRomanization && !line.romanization.isNullOrBlank()) {
+                                        Text(
+                                            text = line.romanization,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = if (isCur) 0.95f else 0.65f),
+                                        )
+                                    }
+                                    if (settings.showTranslation && !line.translation.isNullOrBlank()) {
+                                        Text(
+                                            text = line.translation,
+                                            fontSize = 12.5.sp,
+                                            color = MaterialTheme.colorScheme.secondary.copy(alpha = if (isCur) 0.95f else 0.7f),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1311,6 +2159,9 @@ private fun SettingsScreen(
     checkingUpdates: Boolean,
     updatingApp: Boolean,
     updateProgress: UpdateDownloadProgress?,
+    spotifyTesting: Boolean,
+    spotifyTestMessage: String?,
+    onTestSpotify: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
     onUpdateSettings: (AppSettings) -> Unit,
@@ -1324,6 +2175,8 @@ private fun SettingsScreen(
     onPinAppIcon: () -> Unit,
 ) {
     var apiKeyInput by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
+    var spotifyIdInput by remember(settings.spotifyClientId) { mutableStateOf(settings.spotifyClientId) }
+    var spotifySecretInput by remember(settings.spotifyClientSecret) { mutableStateOf(settings.spotifyClientSecret) }
     var modelDropdown by remember { mutableStateOf(false) }
     var langDropdown by remember { mutableStateOf(false) }
 
@@ -1433,6 +2286,71 @@ private fun SettingsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Auto-Generate When Lyrics Load", modifier = Modifier.weight(1f))
                     Switch(checked = settings.autoGenerateAiLyrics, onCheckedChange = { onUpdateSettings(settings.copy(autoGenerateAiLyrics = it)) })
+                }
+            }
+        }
+
+        // Spotify Web API & Audio Canvas
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Spotify API & Audio Canvas", fontWeight = FontWeight.Bold)
+                Text(
+                    "Connects official Spotify Web API for track matching, artist/album backdrops & BPM metadata, plus reactive Audio Canvas visuals and custom per-track canvas artwork.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Enable Audio Canvas", modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = settings.canvasEnabled,
+                        onCheckedChange = { onUpdateSettings(settings.copy(canvasEnabled = it)) },
+                    )
+                }
+                OutlinedTextField(
+                    value = spotifyIdInput,
+                    onValueChange = {
+                        spotifyIdInput = it
+                        onUpdateSettings(settings.copy(spotifyClientId = it.trim()))
+                    },
+                    label = { Text("Spotify Client ID") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = spotifySecretInput,
+                    onValueChange = {
+                        spotifySecretInput = it
+                        onUpdateSettings(settings.copy(spotifyClientSecret = it.trim()))
+                    },
+                    label = { Text("Spotify Client Secret") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        enabled = !spotifyTesting && spotifyIdInput.isNotBlank() && spotifySecretInput.isNotBlank(),
+                        onClick = onTestSpotify,
+                    ) {
+                        Text(if (spotifyTesting) "Testing..." else "Test Spotify API")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Visualizer", fontSize = 13.sp)
+                        Spacer(Modifier.width(6.dp))
+                        Switch(
+                            checked = settings.canvasShowVisualizer,
+                            onCheckedChange = { onUpdateSettings(settings.copy(canvasShowVisualizer = it)) },
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Prefer Spotify Backdrop Art", modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = settings.canvasPreferSpotifyArt,
+                        onCheckedChange = { onUpdateSettings(settings.copy(canvasPreferSpotifyArt = it)) },
+                    )
+                }
+                if (!spotifyTestMessage.isNullOrBlank()) {
+                    Text(spotifyTestMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }

@@ -10,6 +10,7 @@ import {
   GDriveRestoreResult,
   GDriveStatus,
   GDriveSyncResult,
+  HomeLayoutSettings,
   LibrarySubTab,
   ListeningLogEntry,
   LyricsPayload,
@@ -19,11 +20,12 @@ import {
   Playlist,
   RepeatMode,
   ScanProgress,
+  SpotifyTrackVisual,
   Track,
   UpdateDownloadProgress,
   UpdateInfo,
 } from "./types";
-import { applyMaterialYouPalette, formatAudioSpec, formatFileSize } from "./utils";
+import { applyMaterialYouPalette, formatAudioSpec, formatFileSize, gdriveUriToTrack } from "./utils";
 import { HomeView } from "./components/HomeView";
 import { LibraryView } from "./components/LibraryView";
 import { NowPlayingView } from "./components/NowPlayingView";
@@ -152,6 +154,30 @@ const DEFAULT_SETTINGS: AppSettings = {
   },
   customAppIcon: null,
   autoCheckUpdates: true,
+  homeLayout: {
+    sections: [
+      { id: "hero", visible: true },
+      { id: "pinned_playlists", visible: true },
+      { id: "quick_picks", visible: true },
+      { id: "recently_played", visible: true },
+      { id: "favorites", visible: true },
+      { id: "hires_albums", visible: true },
+      { id: "recent_albums", visible: true },
+    ],
+    pinnedPlaylistIds: [],
+    customHeading: "",
+    showHeroStats: true,
+    compactCards: false,
+  },
+  spotifyCanvas: {
+    enabled: true,
+    clientId: "",
+    clientSecret: "",
+    style: "aurora",
+    intensity: 0.75,
+    showVisualizer: true,
+    preferSpotifyArt: true,
+  },
 };
 
 function driveItemToVirtualTrack(item: GDriveItem): Track {
@@ -234,6 +260,7 @@ export default function App() {
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [trackVisual, setTrackVisual] = useState<SpotifyTrackVisual | null>(null);
 
   const currentTrack = queueIdx >= 0 && queueIdx < queue.length ? queue[queueIdx] : null;
 
@@ -821,6 +848,38 @@ export default function App() {
     };
   }, [currentTrack?.path, settings.preferWordLyrics, settings.lrclibFallback, settings.autoSaveLrc]);
 
+  // Fetch Spotify visual / custom Audio Canvas metadata on track change
+  useEffect(() => {
+    if (!currentTrack || !settings.spotifyCanvas?.enabled) {
+      setTrackVisual(null);
+      return;
+    }
+    let cancelled = false;
+    invoke<SpotifyTrackVisual>("get_track_canvas_visual", {
+      trackPath: currentTrack.path,
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      album: currentTrack.album,
+    })
+      .then((res) => {
+        if (!cancelled) setTrackVisual(res);
+      })
+      .catch(() => {
+        if (!cancelled) setTrackVisual(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    currentTrack?.path,
+    currentTrack?.title,
+    currentTrack?.artist,
+    currentTrack?.album,
+    settings.spotifyCanvas?.enabled,
+    settings.spotifyCanvas?.clientId,
+    settings.spotifyCanvas?.clientSecret,
+  ]);
+
   const handleGenerateAiLyrics = useCallback(
     async (force = false) => {
       if (!currentTrack || !lyrics?.synced || lyrics.lines.length === 0) return;
@@ -1067,6 +1126,82 @@ export default function App() {
   const handleRemoveFromPlaylist = async (playlistId: number, path: string) => {
     await invoke("remove_track_from_playlist", { playlistId, path });
     setPlaylists(await invoke<Playlist[]>("get_playlists"));
+  };
+
+  const handleRenamePlaylist = async (id: number, name: string) => {
+    try {
+      await invoke("rename_playlist", { id, name });
+      setPlaylists(await invoke<Playlist[]>("get_playlists"));
+      showToast(`Renamed playlist to "${name}"`);
+    } catch (e) {
+      showToast(`Failed renaming playlist: ${e}`);
+    }
+  };
+
+  const handlePickPlaylistCover = async (playlistId: number) => {
+    try {
+      const picked = await invoke<string | null>("pick_and_set_playlist_cover", { playlistId });
+      if (picked) {
+        setPlaylists(await invoke<Playlist[]>("get_playlists"));
+        showToast("Playlist cover updated");
+      }
+    } catch (e) {
+      showToast(`Failed setting playlist cover: ${e}`);
+    }
+  };
+
+  const handleResetPlaylistCover = async (playlistId: number) => {
+    try {
+      await invoke("reset_playlist_cover", { playlistId });
+      setPlaylists(await invoke<Playlist[]>("get_playlists"));
+      showToast("Reset playlist cover to default");
+    } catch (e) {
+      showToast(`Failed resetting playlist cover: ${e}`);
+    }
+  };
+
+  const handlePlayPlaylist = (pl: Playlist) => {
+    const byPath = new Map(tracks.map((t) => [t.path, t]));
+    const resolved = pl.trackPaths
+      .map((p) => byPath.get(p) ?? gdriveUriToTrack(p))
+      .filter(Boolean) as Track[];
+    if (resolved.length > 0) {
+      playFromList(resolved, 0);
+    } else {
+      showToast("This playlist has no tracks yet");
+    }
+  };
+
+  const handlePickTrackCanvas = async () => {
+    if (!currentTrack) return;
+    try {
+      const updated = await invoke<SpotifyTrackVisual | null>("pick_and_set_track_canvas", {
+        trackPath: currentTrack.path,
+      });
+      if (updated) {
+        setTrackVisual(updated);
+        showToast("Custom Audio Canvas applied");
+      }
+    } catch (e) {
+      showToast(`Failed setting custom Canvas: ${e}`);
+    }
+  };
+
+  const handleClearTrackCanvas = async () => {
+    if (!currentTrack) return;
+    try {
+      await invoke("clear_track_canvas", { trackPath: currentTrack.path });
+      const refreshed = await invoke<SpotifyTrackVisual>("get_track_canvas_visual", {
+        trackPath: currentTrack.path,
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        album: currentTrack.album,
+      });
+      setTrackVisual(refreshed);
+      showToast("Custom Canvas removed");
+    } catch (e) {
+      showToast(`Failed removing custom Canvas: ${e}`);
+    }
   };
 
   useEffect(() => {
@@ -1531,16 +1666,28 @@ export default function App() {
         {tab === "home" && (
           <HomeView
             tracks={tracks}
+            playlists={playlists}
+            homeLayout={settings.homeLayout || DEFAULT_SETTINGS.homeLayout}
             currentTrack={currentTrack}
             playback={playback}
             scanning={scanning}
             scanProgress={scanProgress}
+            onUpdateHomeLayout={(nextLayout: HomeLayoutSettings) =>
+              handleUpdateSettings({ ...settings, homeLayout: nextLayout })
+            }
             onPlayList={playFromList}
             onOpenAlbum={(album) => {
               setSelectedAlbum(album);
               setLibrarySubTab("albums");
               setTab("library");
             }}
+            onOpenPlaylist={(playlistId) => {
+              setSelectedPlaylistId(playlistId);
+              setLibrarySubTab("playlists");
+              setTab("library");
+            }}
+            onPlayPlaylist={handlePlayPlaylist}
+            onPickPlaylistCover={handlePickPlaylistCover}
             onOpenAudioCenter={() => setTab("audio")}
             onRescan={() => handleScan()}
             onToggleFavorite={handleToggleFavorite}
@@ -1573,6 +1720,9 @@ export default function App() {
             onOpenTrackInfo={setInspectTrack}
             onCreatePlaylist={handleCreatePlaylist}
             onDeletePlaylist={handleDeletePlaylist}
+            onRenamePlaylist={handleRenamePlaylist}
+            onPickPlaylistCover={handlePickPlaylistCover}
+            onResetPlaylistCover={handleResetPlaylistCover}
             onAddTracksToPlaylist={handleAddTracksToPlaylist}
             onRemoveFromPlaylist={handleRemoveFromPlaylist}
             onRescan={() => handleScan()}
@@ -1591,6 +1741,13 @@ export default function App() {
             shuffle={shuffle}
             repeatMode={repeatMode}
             sleepRemainingSec={sleepRemainingSec}
+            spotifyCanvas={settings.spotifyCanvas || DEFAULT_SETTINGS.spotifyCanvas}
+            trackVisual={trackVisual}
+            onUpdateSpotifyCanvas={(nextCanvas) =>
+              handleUpdateSettings({ ...settings, spotifyCanvas: nextCanvas })
+            }
+            onPickTrackCanvas={handlePickTrackCanvas}
+            onClearTrackCanvas={handleClearTrackCanvas}
             onTogglePause={() => invoke("toggle_pause")}
             onPrev={handlePrev}
             onNext={() => handleNext(false)}

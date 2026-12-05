@@ -6,6 +6,7 @@ import {
   LastFmAuthToken,
   LastFmStatus,
   ScanProgress,
+  SpotifyCanvasStyle,
   ThemeMode,
   UpdateDownloadProgress,
   UpdateInfo,
@@ -106,6 +107,15 @@ export function SettingsView({
   const [googleAuthBusy, setGoogleAuthBusy] = useState(false);
   const [googleAuthErr, setGoogleAuthErr] = useState<string | null>(null);
 
+  // Spotify Web API & Audio Canvas state
+  const [spotifyClientId, setSpotifyClientId] = useState(settings.spotifyCanvas?.clientId || "");
+  const [spotifyClientSecret, setSpotifyClientSecret] = useState(
+    settings.spotifyCanvas?.clientSecret || ""
+  );
+  const [showSpotifySecret, setShowSpotifySecret] = useState(false);
+  const [spotifyBusy, setSpotifyBusy] = useState(false);
+  const [spotifyMsg, setSpotifyMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+
   const gdriveConnected = Boolean(gdriveStatus?.connected);
   const gdriveEmail = gdriveStatus?.userEmail ?? null;
   const gdriveName = gdriveStatus?.userName ?? null;
@@ -118,6 +128,11 @@ export function SettingsView({
   useEffect(() => {
     setGeminiKeyInput(settings.gemini?.apiKey || "");
   }, [settings.gemini?.apiKey]);
+
+  useEffect(() => {
+    setSpotifyClientId(settings.spotifyCanvas?.clientId || "");
+    setSpotifyClientSecret(settings.spotifyCanvas?.clientSecret || "");
+  }, [settings.spotifyCanvas?.clientId, settings.spotifyCanvas?.clientSecret]);
 
   useEffect(() => {
     invoke<LastFmStatus>("lastfm_get_status")
@@ -310,6 +325,47 @@ export function SettingsView({
       setGeminiMsg({ text: String(e), isError: true });
     } finally {
       setGeminiBusy(false);
+    }
+  };
+
+  const spotifyCfg = settings.spotifyCanvas || {
+    enabled: true,
+    clientId: "",
+    clientSecret: "",
+    style: "aurora" as SpotifyCanvasStyle,
+    intensity: 0.75,
+    showVisualizer: true,
+    preferSpotifyArt: true,
+  };
+  const hasSpotifyKeys = Boolean(
+    spotifyCfg.clientId?.trim() && spotifyCfg.clientSecret?.trim()
+  );
+
+  const handleSaveAndTestSpotify = async () => {
+    const cid = spotifyClientId.trim();
+    const csec = spotifyClientSecret.trim();
+    onUpdateSettings({
+      ...settings,
+      spotifyCanvas: { ...spotifyCfg, clientId: cid, clientSecret: csec },
+    });
+    if (!cid || !csec) {
+      setSpotifyMsg({
+        text: "Spotify API credentials cleared. Audio Canvas still works with local visuals & custom video/GIF loops.",
+      });
+      return;
+    }
+    setSpotifyBusy(true);
+    setSpotifyMsg(null);
+    try {
+      const msg = await invoke<string>("spotify_test_connection", {
+        clientId: cid,
+        clientSecret: csec,
+      });
+      setSpotifyMsg({ text: msg });
+    } catch (e) {
+      setSpotifyMsg({ text: String(e), isError: true });
+    } finally {
+      setSpotifyBusy(false);
     }
   };
 
@@ -790,6 +846,191 @@ export function SettingsView({
         )}
       </div>
 
+      {/* Spotify API & Audio Canvas */}
+      <div className="card">
+        <div className="card-heading" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Sparkles size={18} color="var(--accent)" />
+            <span>Spotify API &amp; Audio Canvas</span>
+            <span className={`badge ${hasSpotifyKeys ? "lossless" : ""}`}>
+              {hasSpotifyKeys ? "Spotify Linked" : "Visual Engine Only"}
+            </span>
+          </div>
+        </div>
+
+        <div className="setting-row" style={{ marginTop: 12 }}>
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">Enable Audio Canvas</div>
+            <div className="setting-desc">
+              Renders animated Audio Canvas motion &amp; beat-reactive visuals in Now Playing. With your official Spotify API Client ID &amp; Secret, Symphotific fetches track matching, high-res artist backdrops, and tempo/energy metadata (you can also attach any custom <code>.mp4</code>/<code>.webm</code>/<code>.gif</code> Canvas loop directly on Now Playing).
+            </div>
+          </div>
+          <button
+            className={`m3-switch ${spotifyCfg.enabled ? "on" : ""}`}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                spotifyCanvas: { ...spotifyCfg, enabled: !spotifyCfg.enabled },
+              })
+            }
+          >
+            <span className="m3-switch-thumb" />
+          </button>
+        </div>
+
+        <div className="divider" />
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 8 }}>
+          <div className="track-sub" style={{ whiteSpace: "normal" }}>
+            Spotify Web API Client Credentials (never sent to third parties; token stays in memory).
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              className="lastfm-input"
+              style={{ flex: 1, minWidth: 200 }}
+              placeholder="Spotify Client ID"
+              value={spotifyClientId}
+              onChange={(e) => setSpotifyClientId(e.target.value)}
+            />
+            <input
+              className="lastfm-input"
+              style={{ flex: 1, minWidth: 200 }}
+              type={showSpotifySecret ? "text" : "password"}
+              placeholder="Spotify Client Secret"
+              value={spotifyClientSecret}
+              onChange={(e) => setSpotifyClientSecret(e.target.value)}
+            />
+            <button
+              type="button"
+              className="icon-btn"
+              title={showSpotifySecret ? "Hide secret" : "Show secret"}
+              onClick={() => setShowSpotifySecret((v) => !v)}
+            >
+              {showSpotifySecret ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+            <button
+              type="button"
+              className="pill-btn primary"
+              disabled={spotifyBusy}
+              onClick={handleSaveAndTestSpotify}
+            >
+              {spotifyBusy ? "Testing..." : "Save & Test Spotify API"}
+            </button>
+          </div>
+        </div>
+
+        <div className="divider" style={{ marginTop: 14 }} />
+
+        <div className="setting-row">
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">Default Canvas Visual Style</div>
+            <div className="setting-desc">Choose the animated canvas look on Now Playing.</div>
+          </div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {(
+              [
+                ["aurora", "Aurora"],
+                ["visualizer", "Visualizer"],
+                ["spotify-backdrop", "Spotify Backdrop"],
+                ["vinyl-pulse", "Vinyl Pulse"],
+                ["minimal", "Minimal"],
+              ] as [SpotifyCanvasStyle, string][]
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                className={`pill-btn sm ${spotifyCfg.style === id ? "primary" : ""}`}
+                onClick={() =>
+                  onUpdateSettings({
+                    ...settings,
+                    spotifyCanvas: { ...spotifyCfg, style: id },
+                  })
+                }
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="divider" />
+
+        <div className="setting-row">
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">Prefer Spotify Artist Backdrop Artwork</div>
+            <div className="setting-desc">
+              Uses official Spotify artist/album artwork for Canvas motion when matched.
+            </div>
+          </div>
+          <button
+            className={`m3-switch ${spotifyCfg.preferSpotifyArt ? "on" : ""}`}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                spotifyCanvas: { ...spotifyCfg, preferSpotifyArt: !spotifyCfg.preferSpotifyArt },
+              })
+            }
+          >
+            <span className="m3-switch-thumb" />
+          </button>
+        </div>
+
+        <div className="divider" />
+
+        <div className="setting-row">
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">Show Canvas Visualizer Ribbon</div>
+            <div className="setting-desc">Displays smooth reactive bars synced with tempo &amp; energy.</div>
+          </div>
+          <button
+            className={`m3-switch ${spotifyCfg.showVisualizer ? "on" : ""}`}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                spotifyCanvas: { ...spotifyCfg, showVisualizer: !spotifyCfg.showVisualizer },
+              })
+            }
+          >
+            <span className="m3-switch-thumb" />
+          </button>
+        </div>
+
+        <div className="divider" />
+
+        <div className="setting-row">
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">
+              Canvas Motion Intensity ({Math.round((spotifyCfg.intensity ?? 0.75) * 100)}%)
+            </div>
+            <div className="setting-desc">Adjust glow opacity and visualizer height.</div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, width: 200 }}>
+            <input
+              type="range"
+              className="m3-slider"
+              min={20}
+              max={100}
+              step={5}
+              value={Math.round((spotifyCfg.intensity ?? 0.75) * 100)}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  spotifyCanvas: {
+                    ...spotifyCfg,
+                    intensity: Number(e.target.value) / 100,
+                  },
+                })
+              }
+            />
+          </div>
+        </div>
+
+        {spotifyMsg && (
+          <div className={`lastfm-status-msg ${spotifyMsg.isError ? "error" : ""}`}>
+            {spotifyMsg.text}
+          </div>
+        )}
+      </div>
+
       {/* Google Account & Cross-Device Log Sync */}
       <div className="card">
         <div className="card-heading" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
@@ -1233,7 +1474,7 @@ export function SettingsView({
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Info size={18} color="var(--accent)" />
             <span>About &amp; Updates — Symphotific</span>
-            <span className="badge accent">v0.3.1</span>
+            <span className="badge accent">v0.4.0</span>
             {updateInfo && (
               <span className={`badge ${updateInfo.updateAvailable ? "hires" : "lossless"}`}>
                 {updateInfo.updateAvailable

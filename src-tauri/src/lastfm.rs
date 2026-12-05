@@ -109,7 +109,7 @@ pub fn sign_params(params: &BTreeMap<String, String>, api_secret: &str) -> Strin
 
 fn build_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("Symphotific/0.3.1 (https://github.com/fewergvg/Symphotific)")
+        .user_agent("Symphotific/0.4.0 (https://github.com/fewergvg/Symphotific)")
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())

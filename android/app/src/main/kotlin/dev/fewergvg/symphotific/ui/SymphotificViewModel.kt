@@ -16,6 +16,7 @@ import dev.fewergvg.symphotific.cloud.GoogleClientCredentials
 import dev.fewergvg.symphotific.cloud.GoogleDriveSyncClient
 import dev.fewergvg.symphotific.cloud.OAuthConnectOutcome
 import dev.fewergvg.symphotific.cloud.PendingOAuthCode
+import dev.fewergvg.symphotific.cloud.SpotifyCanvasClient
 import dev.fewergvg.symphotific.cloud.UpdateDownloadProgress
 import dev.fewergvg.symphotific.cloud.UpdateInfo
 import dev.fewergvg.symphotific.data.AppIconManager
@@ -27,9 +28,11 @@ import dev.fewergvg.symphotific.lyrics.LyricsRepository
 import dev.fewergvg.symphotific.model.AppSettings
 import dev.fewergvg.symphotific.model.DriveItem
 import dev.fewergvg.symphotific.model.DriveStatus
+import dev.fewergvg.symphotific.model.HomeLayoutConfig
 import dev.fewergvg.symphotific.model.ListeningLogEntry
 import dev.fewergvg.symphotific.model.LyricsData
 import dev.fewergvg.symphotific.model.Playlist
+import dev.fewergvg.symphotific.model.SpotifyTrackVisual
 import dev.fewergvg.symphotific.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -114,10 +117,23 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
     private val _updateProgress = MutableStateFlow<UpdateDownloadProgress?>(null)
     val updateProgress: StateFlow<UpdateDownloadProgress?> = _updateProgress.asStateFlow()
 
+    private val _homeLayout = MutableStateFlow(SettingsStore.decodeHomeLayout(_settings.value.homeLayoutJson))
+    val homeLayout: StateFlow<HomeLayoutConfig> = _homeLayout.asStateFlow()
+
+    private val _currentCanvasVisual = MutableStateFlow<SpotifyTrackVisual?>(null)
+    val currentCanvasVisual: StateFlow<SpotifyTrackVisual?> = _currentCanvasVisual.asStateFlow()
+
+    private val _spotifyTesting = MutableStateFlow(false)
+    val spotifyTesting: StateFlow<Boolean> = _spotifyTesting.asStateFlow()
+
+    private val _spotifyTestMessage = MutableStateFlow<String?>(null)
+    val spotifyTestMessage: StateFlow<String?> = _spotifyTestMessage.asStateFlow()
+
     private var pendingOAuth: PendingOAuthCode? = null
     private var debouncedSyncJob: Job? = null
     private var lastLoadedLyricsPath: String? = null
     private var lastAiAnnotatedKey: String? = null
+    private var lastCanvasPath: String? = null
 
     val playerController = PlayerController(
         context = application,
@@ -133,6 +149,7 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
             }
             scheduleAutoSyncLog()
             loadLyricsForTrack(track)
+            refreshCanvasForTrack(track)
         },
         onError = { msg -> showToast(msg) },
     )
@@ -183,9 +200,20 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun updateSettings(next: AppSettings) {
+        val prev = _settings.value
         _settings.value = next
         settingsStore.saveSettings(next)
         playerController.refreshUsbStatus()
+        if (prev.canvasEnabled != next.canvasEnabled ||
+            prev.spotifyClientId != next.spotifyClientId ||
+            prev.spotifyClientSecret != next.spotifyClientSecret
+        ) {
+            if (!next.canvasEnabled) {
+                _currentCanvasVisual.value = null
+            } else {
+                playback.value.currentTrack?.let { refreshCanvasForTrack(it) }
+            }
+        }
     }
 
     fun currentAppVersion(): String {
@@ -197,8 +225,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
                 @Suppress("DEPRECATION")
                 ctx.packageManager.getPackageInfo(ctx.packageName, 0)
             }
-            info.versionName?.takeIf { it.isNotBlank() } ?: "0.3.1"
-        }.getOrDefault("0.3.1")
+            info.versionName?.takeIf { it.isNotBlank() } ?: "0.4.0"
+        }.getOrDefault("0.4.0")
     }
 
     fun checkForUpdates(silent: Boolean = false) {
@@ -338,6 +366,122 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             db.removeTrackFromPlaylist(playlistId, path)
             _playlists.value = db.getPlaylists()
+        }
+    }
+
+    fun renamePlaylist(playlistId: Long, newName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                db.renamePlaylist(playlistId, newName)
+                _playlists.value = db.getPlaylists()
+                showToast("Renamed playlist to \"${newName.trim()}\"")
+            }.onFailure { showToast(it.message ?: "Failed renaming playlist") }
+        }
+    }
+
+    fun setPlaylistCoverFromUri(playlistId: Long, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val file = AppIconManager.savePlaylistCoverFromUri(getApplication(), playlistId, uri)
+                db.updatePlaylistCover(playlistId, file.absolutePath)
+                _playlists.value = db.getPlaylists()
+                showToast("Playlist cover updated")
+            }.onFailure { e ->
+                showToast("Failed setting playlist cover: ${e.message ?: e}")
+            }
+        }
+    }
+
+    fun resetPlaylistCover(playlistId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            AppIconManager.clearPlaylistCover(getApplication(), playlistId)
+            db.updatePlaylistCover(playlistId, null)
+            _playlists.value = db.getPlaylists()
+            showToast("Playlist cover reset")
+        }
+    }
+
+    // ---------- Editable Home Layout ----------
+
+    fun updateHomeLayout(next: HomeLayoutConfig) {
+        _homeLayout.value = next
+        val json = SettingsStore.encodeHomeLayout(next)
+        updateSettings(_settings.value.copy(homeLayoutJson = json))
+    }
+
+    fun resetHomeLayout() {
+        updateHomeLayout(HomeLayoutConfig())
+        showToast("Home screen layout reset")
+    }
+
+    // ---------- Spotify API & Audio Canvas ----------
+
+    fun testSpotifyConnection() {
+        val s = _settings.value
+        if (s.spotifyClientId.isBlank() || s.spotifyClientSecret.isBlank()) {
+            _spotifyTestMessage.value = "Enter your Spotify Client ID and Client Secret first."
+            return
+        }
+        viewModelScope.launch {
+            _spotifyTesting.value = true
+            _spotifyTestMessage.value = null
+            runCatching {
+                SpotifyCanvasClient.testConnection(s.spotifyClientId, s.spotifyClientSecret)
+            }.onSuccess { msg ->
+                _spotifyTestMessage.value = msg
+                playback.value.currentTrack?.let { refreshCanvasForTrack(it) }
+            }.onFailure { e ->
+                _spotifyTestMessage.value = e.message ?: e.toString()
+            }
+            _spotifyTesting.value = false
+        }
+    }
+
+    fun refreshCanvasForTrack(track: Track) {
+        lastCanvasPath = track.path
+        val s = _settings.value
+        if (!s.canvasEnabled) {
+            _currentCanvasVisual.value = null
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val customPath = db.getTrackCanvasPath(track.path)
+            val visual = SpotifyCanvasClient.fetchTrackVisual(
+                context = getApplication(),
+                title = track.title,
+                artist = track.artist,
+                clientId = s.spotifyClientId,
+                clientSecret = s.spotifyClientSecret,
+                customCanvasPath = customPath,
+            )
+            if (lastCanvasPath == track.path) {
+                _currentCanvasVisual.value = visual
+            }
+        }
+    }
+
+    fun setCustomTrackCanvasFromUri(trackPath: String, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val file = AppIconManager.saveTrackCanvasImageFromUri(getApplication(), trackPath, uri)
+                db.setTrackCanvas(trackPath, file.absolutePath, "image")
+                playback.value.currentTrack?.takeIf { it.path == trackPath }?.let {
+                    refreshCanvasForTrack(it)
+                }
+                showToast("Custom Audio Canvas applied")
+            }.onFailure { e ->
+                showToast("Failed setting Audio Canvas: ${e.message ?: e}")
+            }
+        }
+    }
+
+    fun clearCustomTrackCanvas(trackPath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.clearTrackCanvas(trackPath)
+            playback.value.currentTrack?.takeIf { it.path == trackPath }?.let {
+                refreshCanvasForTrack(it)
+            }
+            showToast("Custom Audio Canvas removed")
         }
     }
 

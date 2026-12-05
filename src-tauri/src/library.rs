@@ -211,7 +211,14 @@ pub fn open_db() -> Result<Connection, String> {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
             description TEXT NOT NULL DEFAULT '',
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            custom_cover_path TEXT
+        );
+        CREATE TABLE IF NOT EXISTS track_canvases (
+            track_path TEXT PRIMARY KEY,
+            media_path TEXT NOT NULL,
+            media_type TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS playlist_tracks (
             playlist_id INTEGER NOT NULL,
@@ -263,6 +270,7 @@ pub fn open_db() -> Result<Connection, String> {
         "ALTER TABLE tracks ADD COLUMN date_added INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE tracks ADD COLUMN replaygain_track REAL",
         "ALTER TABLE tracks ADD COLUMN replaygain_album REAL",
+        "ALTER TABLE playlists ADD COLUMN custom_cover_path TEXT",
     ];
     for sql in migrations {
         let _ = conn.execute(sql, []);
@@ -936,19 +944,169 @@ pub fn merge_listening_log_entries(entries: &[ListeningLogEntry]) -> Result<(usi
 
 // ---------- Playlists ----------
 
+pub fn playlist_covers_dir() -> PathBuf {
+    data_dir().join("playlist_covers")
+}
+
+pub(crate) fn save_playlist_cover_to_dir(
+    playlist_id: i64,
+    source_path: &Path,
+    target_dir: &Path,
+) -> Result<PathBuf, String> {
+    let img = image::open(source_path)
+        .map_err(|e| format!("Could not decode playlist cover image: {}", e))?;
+    let w = img.width();
+    let h = img.height();
+    let side = w.min(h).max(1);
+    let x = (w.saturating_sub(side)) / 2;
+    let y = (h.saturating_sub(side)) / 2;
+    let squared = img.crop_imm(x, y, side, side).resize_exact(
+        640,
+        640,
+        image::imageops::FilterType::Lanczos3,
+    );
+
+    fs::create_dir_all(target_dir).map_err(|e| e.to_string())?;
+    let prefix = format!("playlist-{}-", playlist_id);
+    if let Ok(rd) = fs::read_dir(target_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(&prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    let out_path = target_dir.join(format!("playlist-{}-{}.png", playlist_id, unix_now()));
+    squared
+        .save_with_format(&out_path, image::ImageFormat::Png)
+        .map_err(|e| format!("Failed saving playlist cover: {}", e))?;
+    Ok(out_path)
+}
+
+pub fn set_playlist_cover_from_file(playlist_id: i64, source_path: &Path) -> Result<String, String> {
+    let dir = playlist_covers_dir();
+    let saved = save_playlist_cover_to_dir(playlist_id, source_path, &dir)?;
+    let saved_str = saved.to_string_lossy().to_string();
+    let conn = open_db()?;
+    conn.execute(
+        "UPDATE playlists SET custom_cover_path = ?1 WHERE id = ?2",
+        params![saved_str, playlist_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(saved_str)
+}
+
+pub fn reset_playlist_cover(playlist_id: i64) -> Result<(), String> {
+    let dir = playlist_covers_dir();
+    let prefix = format!("playlist-{}-", playlist_id);
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(&prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    let conn = open_db()?;
+    conn.execute(
+        "UPDATE playlists SET custom_cover_path = NULL WHERE id = ?1",
+        params![playlist_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn track_canvases_dir() -> PathBuf {
+    data_dir().join("track_canvases")
+}
+
+pub fn set_track_canvas_from_file(
+    track_path: &str,
+    source_path: &Path,
+) -> Result<(String, String), String> {
+    let ext = source_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let media_type = match ext.as_str() {
+        "mp4" | "webm" | "mov" | "m4v" => "video".to_string(),
+        "gif" | "png" | "jpg" | "jpeg" | "webp" => "image".to_string(),
+        _ => {
+            return Err(format!(
+                "Unsupported canvas file format '.{}'. Use mp4, webm, mov, gif, png, jpg, or webp.",
+                ext
+            ))
+        }
+    };
+
+    let dir = track_canvases_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if let Ok(Some((old_path, _))) = get_track_canvas(track_path) {
+        let _ = fs::remove_file(old_path);
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(track_path.as_bytes());
+    let hash_hex = format!("{:x}", hasher.finalize());
+    let short_hash: String = hash_hex.chars().take(16).collect();
+    let dest = dir.join(format!("{}-{}.{}", short_hash, unix_now(), ext));
+    fs::copy(source_path, &dest).map_err(|e| format!("Failed copying canvas file: {}", e))?;
+
+    let dest_str = dest.to_string_lossy().to_string();
+    let conn = open_db()?;
+    conn.execute(
+        "INSERT INTO track_canvases (track_path, media_path, media_type, updated_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(track_path) DO UPDATE SET
+           media_path = excluded.media_path,
+           media_type = excluded.media_type,
+           updated_at = excluded.updated_at",
+        params![track_path, dest_str, media_type, unix_now()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok((dest_str, media_type))
+}
+
+pub fn get_track_canvas(track_path: &str) -> Result<Option<(String, String)>, String> {
+    let conn = open_db()?;
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT media_path, media_type FROM track_canvases WHERE track_path = ?1",
+            params![track_path],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    Ok(row.filter(|(p, _)| Path::new(p).is_file()))
+}
+
+pub fn clear_track_canvas(track_path: &str) -> Result<(), String> {
+    if let Ok(Some((old_path, _))) = get_track_canvas(track_path) {
+        let _ = fs::remove_file(old_path);
+    }
+    let conn = open_db()?;
+    conn.execute(
+        "DELETE FROM track_canvases WHERE track_path = ?1",
+        params![track_path],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn get_playlists() -> Result<Vec<Playlist>, String> {
     let conn = open_db()?;
     let mut stmt = conn
-        .prepare("SELECT id, name, description, created_at FROM playlists ORDER BY created_at DESC")
+        .prepare("SELECT id, name, description, created_at, custom_cover_path FROM playlists ORDER BY created_at DESC")
         .map_err(|e| e.to_string())?;
-    let raw: Vec<(i64, String, String, i64)> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+    let raw: Vec<(i64, String, String, i64, Option<String>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
         .map_err(|e| e.to_string())?
         .flatten()
         .collect();
 
     let mut result = Vec::with_capacity(raw.len());
-    for (id, name, description, created_at) in raw {
+    for (id, name, description, created_at, custom_cover_raw) in raw {
         let mut tstmt = conn
             .prepare(
                 "SELECT pt.track_path, COALESCE(t.duration_ms, 0), t.cover_path
@@ -960,7 +1118,7 @@ pub fn get_playlists() -> Result<Vec<Playlist>, String> {
             .map_err(|e| e.to_string())?;
         let mut track_paths = Vec::new();
         let mut total_duration_ms = 0u64;
-        let mut cover_path: Option<String> = None;
+        let mut first_track_cover: Option<String> = None;
 
         let rows = tstmt
             .query_map(params![id], |r| {
@@ -974,10 +1132,13 @@ pub fn get_playlists() -> Result<Vec<Playlist>, String> {
         for row in rows.flatten() {
             track_paths.push(row.0);
             total_duration_ms += row.1;
-            if cover_path.is_none() {
-                cover_path = row.2;
+            if first_track_cover.is_none() {
+                first_track_cover = row.2;
             }
         }
+
+        let valid_custom = custom_cover_raw.filter(|p| Path::new(p).is_file());
+        let cover_path = valid_custom.clone().or(first_track_cover);
 
         result.push(Playlist {
             id,
@@ -987,6 +1148,7 @@ pub fn get_playlists() -> Result<Vec<Playlist>, String> {
             track_count: track_paths.len() as u32,
             total_duration_ms,
             cover_path,
+            custom_cover_path: valid_custom,
             track_paths,
         });
     }
@@ -1014,6 +1176,7 @@ pub fn create_playlist(name: &str, description: &str) -> Result<Playlist, String
         track_count: 0,
         total_duration_ms: 0,
         cover_path: None,
+        custom_cover_path: None,
         track_paths: vec![],
     })
 }
@@ -1033,6 +1196,16 @@ pub fn rename_playlist(id: i64, name: &str) -> Result<(), String> {
 }
 
 pub fn delete_playlist(id: i64) -> Result<(), String> {
+    let dir = playlist_covers_dir();
+    let prefix = format!("playlist-{}-", id);
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(&prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
     let conn = open_db()?;
     conn.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1", params![id])
         .map_err(|e| e.to_string())?;
@@ -2053,5 +2226,49 @@ mod tests {
         assert_eq!((decoded.width(), decoded.height()), (512, 512));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn crops_and_resizes_playlist_cover_to_square_640() {
+        let tmp = std::env::temp_dir().join(format!("symphotific_pl_cover_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let src = tmp.join("wide.png");
+        let rect = image::RgbaImage::from_pixel(320, 180, image::Rgba([255, 110, 80, 255]));
+        rect.save(&src).unwrap();
+
+        let out_dir = tmp.join("covers");
+        let saved = save_playlist_cover_to_dir(42, &src, &out_dir).unwrap();
+        let decoded = image::open(&saved).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (640, 640));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn deserializes_legacy_app_settings_with_home_layout_and_spotify_defaults() {
+        let legacy_json = r#"{
+            "musicDirs": ["/tmp/music"],
+            "theme": "amoled",
+            "dynamicColors": true,
+            "bitPerfect": true,
+            "pipewireAutoRate": false,
+            "audioDevice": "auto",
+            "volume": 100.0,
+            "replaygainMode": "no",
+            "gapless": true,
+            "eq": { "enabled": false, "preset": "Flat", "preampDb": 0.0, "bands": [0,0,0,0,0,0,0,0,0,0] },
+            "lrclibFallback": true,
+            "autoSaveLrc": false,
+            "lyricsFontSize": 24,
+            "lyricsCenterAlign": false
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.theme, "amoled");
+        assert!(parsed.home_layout.show_hero_stats);
+        assert_eq!(parsed.home_layout.sections.len(), 7);
+        assert_eq!(parsed.spotify_canvas.style, "aurora");
+        assert!(parsed.spotify_canvas.enabled);
     }
 }

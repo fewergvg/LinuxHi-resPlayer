@@ -25,11 +25,14 @@ import {
   Folder,
   FolderSync,
   Heart,
+  ImagePlus,
   Info,
   ListMusic,
   ListPlus,
+  Pencil,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Shuffle,
   Trash2,
@@ -56,6 +59,9 @@ interface Props {
   onOpenTrackInfo: (track: Track) => void;
   onCreatePlaylist: (name: string) => void;
   onDeletePlaylist: (id: number) => void;
+  onRenamePlaylist: (id: number, name: string) => void;
+  onPickPlaylistCover: (id: number) => void;
+  onResetPlaylistCover: (id: number) => void;
   onAddTracksToPlaylist: (playlistId: number, paths: string[]) => void;
   onRemoveFromPlaylist: (playlistId: number, path: string) => void;
   onRescan: () => void;
@@ -81,6 +87,9 @@ export function LibraryView({
   onOpenTrackInfo,
   onCreatePlaylist,
   onDeletePlaylist,
+  onRenamePlaylist,
+  onPickPlaylistCover,
+  onResetPlaylistCover,
   onAddTracksToPlaylist,
   onRemoveFromPlaylist,
   onRescan,
@@ -91,6 +100,8 @@ export function LibraryView({
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [newPlaylistName, setNewPlaylistName] = useState("");
   const [creatingPlaylist, setCreatingPlaylist] = useState(false);
+  const [renamingPlaylist, setRenamingPlaylist] = useState(false);
+  const [renamePlaylistInput, setRenamePlaylistInput] = useState("");
   const [playlistMenuTrack, setPlaylistMenuTrack] = useState<string | null>(null);
 
   const trackByPath = useMemo(() => {
@@ -520,13 +531,25 @@ export function LibraryView({
 
     return (
       <div className="detail-view">
-        <button className="pill-btn sm" onClick={() => onSelectPlaylist(null)}>
+        <button
+          className="pill-btn sm"
+          onClick={() => {
+            setRenamingPlaylist(false);
+            onSelectPlaylist(null);
+          }}
+        >
           <ArrowLeft size={14} />
           Back to Playlists
         </button>
 
         <div className="detail-hero compact">
-          <div className="detail-cover sm">
+          <div
+            className={`detail-cover sm ${!isFavoritesSmart && pl ? "editable-cover" : ""}`}
+            title={!isFavoritesSmart && pl ? "Click to upload custom playlist cover" : undefined}
+            onClick={() => {
+              if (!isFavoritesSmart && pl) onPickPlaylistCover(pl.id);
+            }}
+          >
             {isFavoritesSmart ? (
               <Heart size={48} color="var(--accent)" fill="var(--accent)" />
             ) : pl?.coverPath ? (
@@ -534,14 +557,51 @@ export function LibraryView({
             ) : (
               <ListMusic size={48} color="var(--text-muted)" />
             )}
+            {!isFavoritesSmart && pl && (
+              <span className="editable-cover-badge">
+                <ImagePlus size={13} />
+                Cover
+              </span>
+            )}
           </div>
           <div className="detail-meta">
-            <h1 className="detail-title">{isFavoritesSmart ? "Liked Songs" : pl?.name || "Playlist"}</h1>
+            {!isFavoritesSmart && pl && renamingPlaylist ? (
+              <form
+                style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 6 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (renamePlaylistInput.trim()) {
+                    onRenamePlaylist(pl.id, renamePlaylistInput.trim());
+                    setRenamingPlaylist(false);
+                  }
+                }}
+              >
+                <div className="search-box">
+                  <input
+                    autoFocus
+                    value={renamePlaylistInput}
+                    onChange={(e) => setRenamePlaylistInput(e.target.value)}
+                    placeholder="Playlist name..."
+                  />
+                </div>
+                <button type="submit" className="pill-btn primary sm">Save</button>
+                <button
+                  type="button"
+                  className="pill-btn sm"
+                  onClick={() => setRenamingPlaylist(false)}
+                >
+                  Cancel
+                </button>
+              </form>
+            ) : (
+              <h1 className="detail-title">{isFavoritesSmart ? "Liked Songs" : pl?.name || "Playlist"}</h1>
+            )}
             <div className="detail-sub">
               {plTracks.length} tracks •{" "}
               {formatLongDuration(plTracks.reduce((s, t) => s + t.durationMs, 0))}
+              {!isFavoritesSmart && pl?.customCoverPath ? " • Custom Cover" : ""}
             </div>
-            <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
+            <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
               <button
                 className="pill-btn primary"
                 disabled={plTracks.length === 0}
@@ -559,16 +619,44 @@ export function LibraryView({
                 Shuffle
               </button>
               {!isFavoritesSmart && pl && (
-                <button
-                  className="pill-btn"
-                  onClick={() => {
-                    onDeletePlaylist(pl.id);
-                    onSelectPlaylist(null);
-                  }}
-                >
-                  <Trash2 size={14} />
-                  Delete Playlist
-                </button>
+                <>
+                  <button
+                    className="pill-btn"
+                    onClick={() => onPickPlaylistCover(pl.id)}
+                  >
+                    <ImagePlus size={14} />
+                    {pl.customCoverPath ? "Change Cover" : "Set Cover"}
+                  </button>
+                  {pl.customCoverPath && (
+                    <button
+                      className="pill-btn"
+                      onClick={() => onResetPlaylistCover(pl.id)}
+                    >
+                      <RotateCcw size={14} />
+                      Reset Cover
+                    </button>
+                  )}
+                  <button
+                    className="pill-btn"
+                    onClick={() => {
+                      setRenamePlaylistInput(pl.name);
+                      setRenamingPlaylist(true);
+                    }}
+                  >
+                    <Pencil size={14} />
+                    Rename
+                  </button>
+                  <button
+                    className="pill-btn"
+                    onClick={() => {
+                      onDeletePlaylist(pl.id);
+                      onSelectPlaylist(null);
+                    }}
+                  >
+                    <Trash2 size={14} />
+                    Delete Playlist
+                  </button>
+                </>
               )}
             </div>
           </div>

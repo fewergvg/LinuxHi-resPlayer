@@ -78,6 +78,8 @@ pub struct Playlist {
     pub track_count: u32,
     pub total_duration_ms: u64,
     pub cover_path: Option<String>,
+    #[serde(default)]
+    pub custom_cover_path: Option<String>,
     pub track_paths: Vec<String>,
 }
 
@@ -475,6 +477,114 @@ pub struct UpdateDownloadProgress {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HomeSectionConfig {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+}
+
+pub fn default_home_sections() -> Vec<HomeSectionConfig> {
+    [
+        "hero",
+        "pinned_playlists",
+        "quick_picks",
+        "recently_played",
+        "favorites",
+        "hires_albums",
+        "recent_albums",
+    ]
+    .into_iter()
+    .map(|id| HomeSectionConfig {
+        id: id.to_string(),
+        visible: true,
+    })
+    .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HomeLayoutSettings {
+    #[serde(default = "default_home_sections")]
+    pub sections: Vec<HomeSectionConfig>,
+    pub pinned_playlist_ids: Vec<i64>,
+    pub custom_heading: String,
+    #[serde(default = "default_true")]
+    pub show_hero_stats: bool,
+    pub compact_cards: bool,
+}
+
+impl Default for HomeLayoutSettings {
+    fn default() -> Self {
+        Self {
+            sections: default_home_sections(),
+            pinned_playlist_ids: Vec::new(),
+            custom_heading: String::new(),
+            show_hero_stats: true,
+            compact_cards: false,
+        }
+    }
+}
+
+fn default_canvas_style() -> String {
+    "aurora".to_string()
+}
+
+fn default_canvas_intensity() -> f64 {
+    0.75
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SpotifyCanvasSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub client_id: String,
+    pub client_secret: String,
+    #[serde(default = "default_canvas_style")]
+    pub style: String,
+    #[serde(default = "default_canvas_intensity")]
+    pub intensity: f64,
+    #[serde(default = "default_true")]
+    pub show_visualizer: bool,
+    #[serde(default = "default_true")]
+    pub prefer_spotify_art: bool,
+}
+
+impl Default for SpotifyCanvasSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            client_id: String::new(),
+            client_secret: String::new(),
+            style: default_canvas_style(),
+            intensity: default_canvas_intensity(),
+            show_visualizer: true,
+            prefer_spotify_art: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifyTrackVisual {
+    pub matched: bool,
+    pub spotify_track_id: Option<String>,
+    pub spotify_url: Option<String>,
+    pub track_name: Option<String>,
+    pub artist_name: Option<String>,
+    pub album_art_url: Option<String>,
+    pub artist_image_url: Option<String>,
+    pub genres: Vec<String>,
+    pub popularity: Option<u32>,
+    pub tempo: Option<f64>,
+    pub energy: Option<f64>,
+    pub valence: Option<f64>,
+    pub custom_canvas_path: Option<String>,
+    pub custom_canvas_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub music_dirs: Vec<String>,
     pub theme: String, // "dark" | "amoled" | "light"
@@ -502,6 +612,10 @@ pub struct AppSettings {
     pub custom_app_icon: Option<String>,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub home_layout: HomeLayoutSettings,
+    #[serde(default)]
+    pub spotify_canvas: SpotifyCanvasSettings,
 }
 
 impl Default for AppSettings {
@@ -535,6 +649,8 @@ impl Default for AppSettings {
             gdrive: GoogleDriveSettings::default(),
             custom_app_icon: None,
             auto_check_updates: true,
+            home_layout: HomeLayoutSettings::default(),
+            spotify_canvas: SpotifyCanvasSettings::default(),
         }
     }
 }

@@ -307,7 +307,7 @@ fn prune_cache_if_needed(max_cache_mb: u64, keep_path: &Path) {
 
 fn drive_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("Symphotific/0.3.1")
+        .user_agent("Symphotific/0.4.0")
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| e.to_string())

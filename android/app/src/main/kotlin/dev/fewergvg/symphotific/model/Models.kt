@@ -43,6 +43,7 @@ data class Playlist(
     val description: String,
     val createdAt: Long,
     val trackPaths: List<String>,
+    val coverPath: String? = null,
 ) {
     val trackCount: Int get() = trackPaths.size
 }
@@ -143,6 +144,45 @@ enum class ThemeMode(val label: String) {
     LIGHT("Light"),
 }
 
+data class HomeSectionConfig(
+    val id: String,
+    val visible: Boolean = true,
+)
+
+data class HomeLayoutConfig(
+    val sections: List<HomeSectionConfig> = DEFAULT_SECTIONS,
+    val pinnedPlaylistIds: List<Long> = emptyList(),
+    val customHeading: String = "",
+    val showHeroStats: Boolean = true,
+) {
+    companion object {
+        val DEFAULT_SECTIONS = listOf(
+            HomeSectionConfig("hero", true),
+            HomeSectionConfig("playlists", true),
+            HomeSectionConfig("quick_picks", true),
+            HomeSectionConfig("recently_played", true),
+            HomeSectionConfig("favorites", true),
+            HomeSectionConfig("hires_tracks", true),
+        )
+    }
+}
+
+data class SpotifyTrackVisual(
+    val matched: Boolean = false,
+    val spotifyTrackId: String? = null,
+    val spotifyUrl: String? = null,
+    val trackName: String? = null,
+    val artistName: String? = null,
+    val albumArtUrl: String? = null,
+    val artistImageUrl: String? = null,
+    val cachedArtworkPath: String? = null,
+    val genres: List<String> = emptyList(),
+    val tempo: Double? = null,
+    val energy: Double? = null,
+    val valence: Double? = null,
+    val customCanvasPath: String? = null,
+)
+
 data class AppSettings(
     val theme: ThemeMode = ThemeMode.DARK,
     val usbBitPerfect: Boolean = true,
@@ -159,6 +199,13 @@ data class AppSettings(
     val gdriveMaxCacheMb: Long = 2048L,
     val customIconPath: String? = null,
     val autoCheckUpdates: Boolean = true,
+    val homeLayoutJson: String = "",
+    val spotifyClientId: String = "",
+    val spotifyClientSecret: String = "",
+    val canvasEnabled: Boolean = true,
+    val canvasStyle: String = "aurora",
+    val canvasShowVisualizer: Boolean = true,
+    val canvasPreferSpotifyArt: Boolean = true,
 )
 
 val GEMINI_MODELS = listOf(

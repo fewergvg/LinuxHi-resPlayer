@@ -233,7 +233,7 @@ pub async fn fetch_online_lyrics(
     keep_existing_if_no_word: bool,
 ) -> Result<LyricsPayload, String> {
     let client = reqwest::Client::builder()
-        .user_agent("Symphotific/0.3.1 (https://github.com/fewergvg/Symphotific)")
+        .user_agent("Symphotific/0.4.0 (https://github.com/fewergvg/Symphotific)")
         .timeout(Duration::from_secs(9))
         .build()
         .map_err(|e| e.to_string())?;

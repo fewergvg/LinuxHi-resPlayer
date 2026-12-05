@@ -2,10 +2,14 @@ package dev.fewergvg.symphotific
 
 import dev.fewergvg.symphotific.cloud.AppUpdateChecker
 import dev.fewergvg.symphotific.cloud.GoogleDriveSyncClient
+import dev.fewergvg.symphotific.cloud.SpotifyCanvasClient
 import dev.fewergvg.symphotific.data.AppIconManager
+import dev.fewergvg.symphotific.data.SettingsStore
 import dev.fewergvg.symphotific.data.SymphotificDatabase
 import dev.fewergvg.symphotific.lyrics.GeminiLyricsClient
 import dev.fewergvg.symphotific.lyrics.LyricsRepository
+import dev.fewergvg.symphotific.model.HomeLayoutConfig
+import dev.fewergvg.symphotific.model.HomeSectionConfig
 import dev.fewergvg.symphotific.model.ListeningLogEntry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -169,5 +173,65 @@ class SymphotificUnitTest {
         assertEquals("0.4.0", info.latestVersion)
         assertEquals("Symphotific-0.4.0-android.apk", info.assetName)
         assertEquals("https://example.com/app.apk", info.assetDownloadUrl)
+    }
+
+    @Test
+    fun parses_spotify_track_and_artist_visual_json() {
+        val searchJson = """
+            {
+              "tracks": {
+                "items": [{
+                  "id": "track123",
+                  "name": "Reflection Eternal",
+                  "external_urls": { "spotify": "https://open.spotify.com/track/track123" },
+                  "artists": [{ "id": "artist99", "name": "Nujabes" }],
+                  "album": { "images": [{ "url": "https://i.scdn.co/image/album" }] }
+                }]
+              }
+            }
+        """.trimIndent()
+        val parsed = SpotifyCanvasClient.parseSearchTrackJson(searchJson)
+        assertNotNull(parsed)
+        assertEquals("track123", parsed?.id)
+        assertEquals("Nujabes", parsed?.artistName)
+        assertEquals("artist99", parsed?.artistId)
+        assertEquals("https://i.scdn.co/image/album", parsed?.albumArtUrl)
+
+        val artistJson = """
+            {
+              "images": [{ "url": "https://i.scdn.co/image/artist" }],
+              "genres": ["japanese chillhop", "nu jazz"]
+            }
+        """.trimIndent()
+        val (img, genres) = SpotifyCanvasClient.parseArtistBackdropJson(artistJson)
+        assertEquals("https://i.scdn.co/image/artist", img)
+        assertEquals(listOf("japanese chillhop", "nu jazz"), genres)
+
+        val feat = SpotifyCanvasClient.parseAudioFeaturesJson("""{"tempo":96.4,"energy":0.68,"valence":0.54}""")
+        assertEquals(96.4, feat.tempo ?: 0.0, 0.01)
+        assertEquals(0.68, feat.energy ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun serializes_and_restores_home_layout_sections_and_pinned_playlists() {
+        val layout = HomeLayoutConfig(
+            sections = listOf(
+                HomeSectionConfig("playlists", true),
+                HomeSectionConfig("hero", false),
+                HomeSectionConfig("quick_picks", true),
+            ),
+            pinnedPlaylistIds = listOf(7L, 3L),
+            customHeading = "My Lossless Sanctuary",
+            showHeroStats = false,
+        )
+        val encoded = SettingsStore.encodeHomeLayout(layout)
+        val decoded = SettingsStore.decodeHomeLayout(encoded)
+        assertEquals("My Lossless Sanctuary", decoded.customHeading)
+        assertFalse(decoded.showHeroStats)
+        assertEquals(listOf(7L, 3L), decoded.pinnedPlaylistIds)
+        assertEquals("playlists", decoded.sections[0].id)
+        assertEquals("hero", decoded.sections[1].id)
+        assertFalse(decoded.sections[1].visible)
+        assertTrue(decoded.sections.size >= HomeLayoutConfig.DEFAULT_SECTIONS.size)
     }
 }
