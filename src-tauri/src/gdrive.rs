@@ -1,12 +1,14 @@
 use crate::library;
 use crate::models::{
-    GDriveBackupResult, GDriveCredentials, GDriveDownloadProgress, GDriveItem, GDriveRestoreResult,
-    GDriveStatus, GDriveSyncResult, ListeningLogEntry, Track,
+    AppSettings, GDriveBackupResult, GDriveCredentials, GDriveDownloadProgress, GDriveItem,
+    GDriveProfileSyncResult, GDriveRestoreResult, GDriveStatus, GDriveSyncResult,
+    GeminiLyricsSettings, HomeSectionConfig, LastFmSettings, ListeningLogEntry, Playlist,
+    SpotifyCanvasSettings, Track,
 };
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use once_cell::sync::Lazy;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -29,6 +31,8 @@ const BACKUP_FOLDER_NAME: &str = "Symphotific Backups";
 const LEGACY_BACKUP_FOLDER_NAME: &str = "ArchiveTune Backups";
 const BACKUP_FILE_NAME: &str = "symphotific-listening-log-sync.json";
 const LEGACY_BACKUP_FILE_NAME: &str = "archivetune-listening-log-backup.json";
+const PROFILE_SYNC_FILE_NAME: &str = "symphotific-profile-sync.json";
+const MAX_SYNC_IMAGE_BYTES: usize = 1_500_000;
 
 static SYNC_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
@@ -307,7 +311,7 @@ fn prune_cache_if_needed(max_cache_mb: u64, keep_path: &Path) {
 
 fn drive_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("Symphotific/0.4.0")
+        .user_agent("Symphotific/0.4.1")
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| e.to_string())
@@ -1351,15 +1355,601 @@ pub async fn restore_listening_log() -> Result<GDriveRestoreResult, String> {
         .map_err(|e| format!("Invalid backup JSON in Google Drive: {}", e))?;
 
     let entries = doc.entries;
-    let (added, skipped, total) =
-        tokio::task::spawn_blocking(move || library::merge_listening_log_entries(&entries))
+        let (added, skipped, total) =
+            tokio::task::spawn_blocking(move || library::merge_listening_log_entries(&entries))
+                .await
+                .map_err(|e| e.to_string())??;
+
+        Ok(GDriveRestoreResult {
+            added,
+            skipped,
+            total,
+        })
+}
+
+// ---------- Cloud Profile Sync (API Keys, IDs, Settings, Home Layout, Playlists & Covers, App Icon) ----------
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CloudHomeLayout {
+    pub sections: Vec<HomeSectionConfig>,
+    pub pinned_playlist_names: Vec<String>,
+    pub custom_heading: String,
+    pub show_hero_stats: bool,
+    pub compact_cards: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CloudProfileSettings {
+    pub theme: String,
+    pub auto_check_updates: Option<bool>,
+    pub gdrive_auto_sync_log: Option<bool>,
+    pub gdrive_max_cache_mb: Option<u64>,
+    pub gemini: Option<GeminiLyricsSettings>,
+    pub spotify_canvas: Option<SpotifyCanvasSettings>,
+    pub lastfm: Option<LastFmSettings>,
+    pub home_layout: Option<CloudHomeLayout>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CloudPlaylistItem {
+    pub name: String,
+    pub description: String,
+    pub created_at: i64,
+    pub track_paths: Vec<String>,
+    pub cover_png_base64: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CloudProfileDoc {
+    pub app: String,
+    pub developer: String,
+    pub schema_version: u32,
+    pub updated_at: i64,
+    pub settings: CloudProfileSettings,
+    pub favorites: Vec<String>,
+    pub playlists: Vec<CloudPlaylistItem>,
+    pub custom_app_icon_png_base64: Option<String>,
+}
+
+fn fill_str_if_blank(local: &mut String, remote: &str, remote_newer: bool) -> bool {
+    let r = remote.trim();
+    if r.is_empty() {
+        return false;
+    }
+    if local.trim().is_empty() || (remote_newer && local.trim() != r) {
+        *local = r.to_string();
+        return true;
+    }
+    false
+}
+
+fn fill_opt_if_none(local: &mut Option<String>, remote: &Option<String>, remote_newer: bool) -> bool {
+    let Some(r) = remote.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    if local.as_deref().map(str::trim).unwrap_or("").is_empty() || (remote_newer && local.as_deref() != Some(r)) {
+        *local = Some(r.to_string());
+        return true;
+    }
+    false
+}
+
+pub fn merge_cloud_profile_settings(
+    local: &AppSettings,
+    local_updated_at: i64,
+    remote: &CloudProfileDoc,
+) -> (AppSettings, bool) {
+    let mut next = local.clone();
+    let mut changed = false;
+    let remote_newer = local_updated_at == 0 || remote.updated_at > local_updated_at;
+
+    // 1. Always fill blank API keys / IDs / secrets from remote; adopt remote changes when remote is newer
+    if let Some(ref rg) = remote.settings.gemini {
+        if fill_str_if_blank(&mut next.gemini.api_key, &rg.api_key, remote_newer) {
+            changed = true;
+        }
+        if remote_newer {
+            if !rg.model.trim().is_empty() && next.gemini.model != rg.model {
+                next.gemini.model = rg.model.clone();
+                changed = true;
+            }
+            if !rg.target_language.trim().is_empty() && next.gemini.target_language != rg.target_language {
+                next.gemini.target_language = rg.target_language.clone();
+                changed = true;
+            }
+            if next.gemini.enabled != rg.enabled
+                || next.gemini.show_romanization != rg.show_romanization
+                || next.gemini.show_translation != rg.show_translation
+                || next.gemini.auto_generate != rg.auto_generate
+            {
+                next.gemini.enabled = rg.enabled;
+                next.gemini.show_romanization = rg.show_romanization;
+                next.gemini.show_translation = rg.show_translation;
+                next.gemini.auto_generate = rg.auto_generate;
+                changed = true;
+            }
+        }
+    }
+
+    if let Some(ref rs) = remote.settings.spotify_canvas {
+        if fill_str_if_blank(&mut next.spotify_canvas.client_id, &rs.client_id, remote_newer) {
+            changed = true;
+        }
+        if fill_str_if_blank(&mut next.spotify_canvas.client_secret, &rs.client_secret, remote_newer) {
+            changed = true;
+        }
+        if remote_newer {
+            if !rs.style.trim().is_empty() && next.spotify_canvas.style != rs.style {
+                next.spotify_canvas.style = rs.style.clone();
+                changed = true;
+            }
+            if next.spotify_canvas.enabled != rs.enabled
+                || next.spotify_canvas.show_visualizer != rs.show_visualizer
+                || next.spotify_canvas.prefer_spotify_art != rs.prefer_spotify_art
+                || (next.spotify_canvas.intensity - rs.intensity).abs() > 0.01
+            {
+                next.spotify_canvas.enabled = rs.enabled;
+                next.spotify_canvas.show_visualizer = rs.show_visualizer;
+                next.spotify_canvas.prefer_spotify_art = rs.prefer_spotify_art;
+                if rs.intensity > 0.05 {
+                    next.spotify_canvas.intensity = rs.intensity;
+                }
+                changed = true;
+            }
+        }
+    }
+
+    if let Some(ref rl) = remote.settings.lastfm {
+        if fill_str_if_blank(&mut next.lastfm.api_key, &rl.api_key, remote_newer) {
+            changed = true;
+        }
+        if fill_str_if_blank(&mut next.lastfm.api_secret, &rl.api_secret, remote_newer) {
+            changed = true;
+        }
+        if fill_opt_if_none(&mut next.lastfm.session_key, &rl.session_key, remote_newer) {
+            changed = true;
+        }
+        if fill_opt_if_none(&mut next.lastfm.username, &rl.username, remote_newer) {
+            changed = true;
+        }
+        if remote_newer {
+            next.lastfm.enabled = rl.enabled;
+            next.lastfm.send_now_playing = rl.send_now_playing;
+            next.lastfm.sync_love = rl.sync_love;
+            if rl.scrobble_percent > 0 {
+                next.lastfm.scrobble_percent = rl.scrobble_percent;
+            }
+            changed = true;
+        }
+    }
+
+    // 2. General preferences & Home layout when remote is newer
+    if remote_newer {
+        let rt = remote.settings.theme.trim().to_lowercase();
+        if matches!(rt.as_str(), "dark" | "amoled" | "light") && next.theme != rt {
+            next.theme = rt;
+            changed = true;
+        }
+        if let Some(acu) = remote.settings.auto_check_updates {
+            if next.auto_check_updates != acu {
+                next.auto_check_updates = acu;
+                changed = true;
+            }
+        }
+        if let Some(asl) = remote.settings.gdrive_auto_sync_log {
+            if next.gdrive.auto_backup_log != asl {
+                next.gdrive.auto_backup_log = asl;
+                changed = true;
+            }
+        }
+        if let Some(mc) = remote.settings.gdrive_max_cache_mb {
+            if mc >= 256 && next.gdrive.max_cache_mb != mc {
+                next.gdrive.max_cache_mb = mc;
+                changed = true;
+            }
+        }
+        if let Some(ref rh) = remote.settings.home_layout {
+            if !rh.sections.is_empty() {
+                let mut merged_sections = Vec::new();
+                let mut seen = HashSet::new();
+                for s in &rh.sections {
+                    if !s.id.trim().is_empty() && seen.insert(s.id.clone()) {
+                        merged_sections.push(s.clone());
+                    }
+                }
+                for def in crate::models::default_home_sections() {
+                    if seen.insert(def.id.clone()) {
+                        merged_sections.push(def);
+                    }
+                }
+                next.home_layout.sections = merged_sections;
+            }
+            next.home_layout.custom_heading = rh.custom_heading.clone();
+            next.home_layout.show_hero_stats = rh.show_hero_stats;
+            next.home_layout.compact_cards = rh.compact_cards;
+            changed = true;
+        }
+    }
+
+    (next, changed)
+}
+
+async fn find_existing_profile_file_id(
+    client: &reqwest::Client,
+    token: &str,
+    folder_id: &str,
+) -> Option<String> {
+    let settings = library::load_app_settings();
+    if let Some(fid) = settings.gdrive.profile_file_id.as_deref().filter(|s| !s.is_empty()) {
+        if let Ok(check) = client
+            .get(format!("{}/files/{}", DRIVE_API_BASE, fid))
+            .bearer_auth(token)
+            .query(&[("fields", "id,trashed")])
+            .send()
+            .await
+        {
+            if check.status().is_success() {
+                if let Ok(v) = check.json::<Value>().await {
+                    if !v.get("trashed").and_then(|t| t.as_bool()).unwrap_or(false) {
+                        return Some(fid.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(id) = search_file_by_name(client, token, PROFILE_SYNC_FILE_NAME, Some(folder_id)).await {
+        return Some(id);
+    }
+    search_file_by_name(client, token, PROFILE_SYNC_FILE_NAME, None).await
+}
+
+async fn upload_drive_json_file(
+    client: &reqwest::Client,
+    token: &str,
+    folder_id: &str,
+    existing_file_id: Option<&str>,
+    file_name: &str,
+    payload_str: &str,
+) -> Result<String, String> {
+    let boundary = "symphotific_drive_json_boundary";
+    let (url, method_is_patch, meta_json) = if let Some(fid) = existing_file_id {
+        (
+            format!("{}/files/{}?uploadType=multipart", DRIVE_UPLOAD_BASE, fid),
+            true,
+            json!({ "name": file_name }).to_string(),
+        )
+    } else {
+        (
+            format!("{}/files?uploadType=multipart", DRIVE_UPLOAD_BASE),
+            false,
+            json!({
+                "name": file_name,
+                "parents": [folder_id]
+            })
+            .to_string(),
+        )
+    };
+
+    let body = build_multipart_related_body(
+        &meta_json,
+        "application/json",
+        payload_str.as_bytes(),
+        boundary,
+    );
+    let content_type_header = format!("multipart/related; boundary={}", boundary);
+    let req = if method_is_patch {
+        client.patch(&url)
+    } else {
+        client.post(&url)
+    };
+    let resp = req
+        .bearer_auth(token)
+        .header("Content-Type", content_type_header)
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("Failed uploading {} to Google Drive: {}", file_name, e))?;
+
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format_google_error(status, &text));
+    }
+    let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    v.get("id")
+        .and_then(|s| s.as_str())
+        .map(str::to_string)
+        .or_else(|| existing_file_id.map(str::to_string))
+        .ok_or_else(|| "Google Drive upload succeeded without returning file ID".to_string())
+}
+
+fn encode_small_file_base64(path: Option<&str>) -> Option<String> {
+    let p = path?;
+    let bytes = fs::read(p).ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_SYNC_IMAGE_BYTES {
+        return None;
+    }
+    Some(STANDARD.encode(bytes))
+}
+
+fn build_cloud_profile_doc(
+    settings: &AppSettings,
+    playlists: &[Playlist],
+    favorites: &[String],
+    updated_at: i64,
+) -> CloudProfileDoc {
+    let id_to_name: HashMap<i64, String> = playlists.iter().map(|p| (p.id, p.name.clone())).collect();
+    let pinned_names: Vec<String> = settings
+        .home_layout
+        .pinned_playlist_ids
+        .iter()
+        .filter_map(|id| id_to_name.get(id).cloned())
+        .collect();
+
+    let cloud_playlists = playlists
+        .iter()
+        .map(|p| CloudPlaylistItem {
+            name: p.name.clone(),
+            description: p.description.clone(),
+            created_at: p.created_at,
+            track_paths: p.track_paths.clone(),
+            cover_png_base64: encode_small_file_base64(p.custom_cover_path.as_deref()),
+        })
+        .collect();
+
+    CloudProfileDoc {
+        app: "Symphotific".to_string(),
+        developer: "fewergvg".to_string(),
+        schema_version: 1,
+        updated_at,
+        settings: CloudProfileSettings {
+            theme: settings.theme.clone(),
+            auto_check_updates: Some(settings.auto_check_updates),
+            gdrive_auto_sync_log: Some(settings.gdrive.auto_backup_log),
+            gdrive_max_cache_mb: Some(settings.gdrive.max_cache_mb),
+            gemini: Some(settings.gemini.clone()),
+            spotify_canvas: Some(settings.spotify_canvas.clone()),
+            lastfm: Some(settings.lastfm.clone()),
+            home_layout: Some(CloudHomeLayout {
+                sections: settings.home_layout.sections.clone(),
+                pinned_playlist_names: pinned_names,
+                custom_heading: settings.home_layout.custom_heading.clone(),
+                show_hero_stats: settings.home_layout.show_hero_stats,
+                compact_cards: settings.home_layout.compact_cards,
+            }),
+        },
+        favorites: favorites.to_vec(),
+        playlists: cloud_playlists,
+        custom_app_icon_png_base64: encode_small_file_base64(settings.custom_app_icon.as_deref()),
+    }
+}
+
+pub async fn sync_cloud_profile() -> Result<GDriveProfileSyncResult, String> {
+    let _guard = SYNC_LOCK.lock().await;
+    let token = ensure_access_token().await?;
+    let client = drive_http_client(45)?;
+    let folder_id = find_or_create_backup_folder(&client, &token).await?;
+    let existing_file_id = find_existing_profile_file_id(&client, &token, &folder_id).await;
+
+    let mut remote_doc: Option<CloudProfileDoc> = None;
+    if let Some(ref fid) = existing_file_id {
+        let resp = client
+            .get(format!("{}/files/{}", DRIVE_API_BASE, fid))
+            .bearer_auth(&token)
+            .query(&[("alt", "media")])
+            .send()
+            .await
+            .map_err(|e| format!("Failed downloading cloud profile from Google Drive: {}", e))?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(|e| e.to_string())?;
+        if status.is_success() {
+            if let Ok(parsed) = serde_json::from_str::<CloudProfileDoc>(&text) {
+                remote_doc = Some(parsed);
+            }
+        }
+    }
+
+    let local_settings = library::load_app_settings();
+    let local_updated_at = local_settings.gdrive.profile_updated_at;
+    let remote_updated_at = remote_doc.as_ref().map(|d| d.updated_at).unwrap_or(0);
+    let remote_newer = local_updated_at == 0 || remote_updated_at > local_updated_at;
+
+    let mut pulled_settings = false;
+    let mut pulled_playlists = 0usize;
+    let mut pulled_icon = false;
+    let mut next_settings = local_settings.clone();
+
+    if let Some(ref rdoc) = remote_doc {
+        let (merged, s_changed) = merge_cloud_profile_settings(&local_settings, local_updated_at, rdoc);
+        next_settings = merged;
+        pulled_settings = s_changed;
+
+        // Custom App Icon restore
+        if let Some(ref b64) = rdoc.custom_app_icon_png_base64 {
+            let need_icon = next_settings
+                .custom_app_icon
+                .as_deref()
+                .map(|p| !Path::new(p).is_file())
+                .unwrap_or(true)
+                || remote_newer;
+            if need_icon {
+                if let Ok(bytes) = STANDARD.decode(b64.trim()) {
+                    if let Ok(saved_path) = tokio::task::spawn_blocking(move || library::save_custom_app_icon_bytes(&bytes))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    {
+                        next_settings.custom_app_icon = Some(saved_path.to_string_lossy().to_string());
+                        pulled_icon = true;
+                        pulled_settings = true;
+                    }
+                }
+            }
+        }
+
+        // Playlists & custom covers merge
+        if !rdoc.playlists.is_empty() {
+            let remote_pls = rdoc.playlists.clone();
+            let count = tokio::task::spawn_blocking(move || -> Result<usize, String> {
+                let mut local_pls = library::get_playlists()?;
+                let mut added_count = 0usize;
+                for rpl in remote_pls {
+                    let key = rpl.name.trim().to_lowercase();
+                    if key.is_empty() {
+                        continue;
+                    }
+                    let existing_opt = local_pls
+                        .iter()
+                        .find(|p| p.name.trim().to_lowercase() == key)
+                        .cloned();
+                    let target_pl = match existing_opt {
+                        Some(p) => p,
+                        None => {
+                            let created = library::create_playlist(&rpl.name, &rpl.description)?;
+                            local_pls.push(created.clone());
+                            added_count += 1;
+                            created
+                        }
+                    };
+                    let existing_set: HashSet<String> = target_pl.track_paths.iter().cloned().collect();
+                    let missing_paths: Vec<String> = rpl
+                        .track_paths
+                        .into_iter()
+                        .filter(|p| !existing_set.contains(p))
+                        .collect();
+                    if !missing_paths.is_empty() {
+                        library::add_tracks_to_playlist(target_pl.id, &missing_paths)?;
+                    }
+                    if let Some(ref cover_b64) = rpl.cover_png_base64 {
+                        let need_cover = target_pl
+                            .custom_cover_path
+                            .as_deref()
+                            .map(|cp| !Path::new(cp).is_file())
+                            .unwrap_or(true)
+                            || remote_newer;
+                        if need_cover {
+                            if let Ok(bytes) = STANDARD.decode(cover_b64.trim()) {
+                                let _ = library::save_playlist_cover_bytes(target_pl.id, &bytes);
+                            }
+                        }
+                    }
+                }
+                Ok(added_count)
+            })
             .await
             .map_err(|e| e.to_string())??;
+            pulled_playlists = count;
+        }
 
-    Ok(GDriveRestoreResult {
-        added,
-        skipped,
-        total,
+        // Favorites merge
+        if !rdoc.favorites.is_empty() {
+            let favs = rdoc.favorites.clone();
+            let _ = tokio::task::spawn_blocking(move || library::mark_favorites(&favs)).await;
+        }
+
+        // Resolve pinnedPlaylistNames -> pinnedPlaylistIds when remote is newer
+        if remote_newer {
+            if let Some(ref rh) = rdoc.settings.home_layout {
+                if !rh.pinned_playlist_names.is_empty() {
+                    let latest_pls = tokio::task::spawn_blocking(library::get_playlists)
+                        .await
+                        .map_err(|e| e.to_string())??;
+                    let name_map: HashMap<String, i64> = latest_pls
+                        .into_iter()
+                        .map(|p| (p.name.trim().to_lowercase(), p.id))
+                        .collect();
+                    next_settings.home_layout.pinned_playlist_ids = rh
+                        .pinned_playlist_names
+                        .iter()
+                        .filter_map(|n| name_map.get(&n.trim().to_lowercase()).copied())
+                        .collect();
+                    pulled_settings = true;
+                } else if !next_settings.home_layout.pinned_playlist_ids.is_empty() {
+                    next_settings.home_layout.pinned_playlist_ids.clear();
+                    pulled_settings = true;
+                }
+            }
+        }
+    }
+
+    let final_playlists = tokio::task::spawn_blocking(library::get_playlists)
+        .await
+        .map_err(|e| e.to_string())??;
+    let mut fav_set: HashSet<String> = tokio::task::spawn_blocking(library::get_favorite_paths)
+        .await
+        .map_err(|e| e.to_string())??
+        .into_iter()
+        .collect();
+    if let Some(ref rdoc) = remote_doc {
+        for f in &rdoc.favorites {
+            fav_set.insert(f.clone());
+        }
+    }
+    let merged_favs: Vec<String> = fav_set.into_iter().collect();
+
+    let now_secs = unix_now();
+    let effective_updated_at = remote_updated_at.max(local_updated_at).max(1);
+    let mut doc_to_upload = build_cloud_profile_doc(&next_settings, &final_playlists, &merged_favs, effective_updated_at);
+    // Keep remote custom icon if local didn't have one (or vice versa already decoded above)
+    if doc_to_upload.custom_app_icon_png_base64.is_none() {
+        doc_to_upload.custom_app_icon_png_base64 = remote_doc.as_ref().and_then(|d| d.custom_app_icon_png_base64.clone());
+    }
+
+    let should_push = match remote_doc {
+        None => true,
+        Some(ref rdoc) => {
+            local_updated_at > rdoc.updated_at
+                || (rdoc.settings.gemini.as_ref().map(|g| g.api_key.trim().is_empty()).unwrap_or(true)
+                    && !next_settings.gemini.api_key.trim().is_empty())
+                || (rdoc.settings.spotify_canvas.as_ref().map(|s| s.client_id.trim().is_empty()).unwrap_or(true)
+                    && !next_settings.spotify_canvas.client_id.trim().is_empty())
+                || (rdoc.settings.lastfm.as_ref().map(|l| l.api_key.trim().is_empty()).unwrap_or(true)
+                    && !next_settings.lastfm.api_key.trim().is_empty())
+                || doc_to_upload.playlists.len() > rdoc.playlists.len()
+                || doc_to_upload.favorites.len() > rdoc.favorites.len()
+                || (rdoc.custom_app_icon_png_base64.is_none() && doc_to_upload.custom_app_icon_png_base64.is_some())
+        }
+    };
+
+    let mut final_file_id = existing_file_id.clone();
+    let mut pushed = false;
+    if should_push {
+        if local_updated_at > remote_updated_at {
+            doc_to_upload.updated_at = local_updated_at;
+        } else if doc_to_upload.updated_at == 0 {
+            doc_to_upload.updated_at = now_secs;
+        }
+        let json_payload = serde_json::to_string_pretty(&doc_to_upload).map_err(|e| e.to_string())?;
+        let new_id = upload_drive_json_file(
+            &client,
+            &token,
+            &folder_id,
+            existing_file_id.as_deref(),
+            PROFILE_SYNC_FILE_NAME,
+            &json_payload,
+        )
+        .await?;
+        final_file_id = Some(new_id);
+        pushed = true;
+    }
+
+    next_settings.gdrive.backup_folder_id = Some(folder_id);
+    if let Some(ref fid) = final_file_id {
+        next_settings.gdrive.profile_file_id = Some(fid.clone());
+    }
+    next_settings.gdrive.profile_updated_at = doc_to_upload.updated_at.max(next_settings.gdrive.profile_updated_at);
+    let _ = library::save_app_settings(&next_settings);
+
+    Ok(GDriveProfileSyncResult {
+        pulled_settings,
+        pulled_playlists,
+        pulled_icon,
+        pushed,
+        synced_at: now_secs,
+        file_name: PROFILE_SYNC_FILE_NAME.to_string(),
     })
 }
 
@@ -1499,5 +2089,62 @@ mod tests {
             canonical_gdrive_uri("abc123XYZ", "01 Track.flac"),
             "gdrive://abc123XYZ/01 Track.flac"
         );
+    }
+
+    #[test]
+    fn merges_cloud_profile_keys_and_settings_without_wiping_local() {
+        let mut local = AppSettings::default();
+        local.music_dirs = vec!["/home/user/Lossless".to_string()];
+        local.spotify_canvas.client_id = "existing-id".to_string();
+
+        let remote = CloudProfileDoc {
+            app: "Symphotific".to_string(),
+            developer: "fewergvg".to_string(),
+            schema_version: 1,
+            updated_at: 1_796_463_000,
+            settings: CloudProfileSettings {
+                theme: "amoled".to_string(),
+                auto_check_updates: Some(true),
+                gemini: Some(GeminiLyricsSettings {
+                    enabled: true,
+                    api_key: "AIzaRemoteGemini".to_string(),
+                    model: "gemini-3.5-flash-lite".to_string(),
+                    target_language: "Japanese".to_string(),
+                    show_romanization: true,
+                    show_translation: true,
+                    auto_generate: true,
+                }),
+                spotify_canvas: Some(SpotifyCanvasSettings {
+                    enabled: true,
+                    client_id: "".to_string(),
+                    client_secret: "remote-sp-secret".to_string(),
+                    style: "visualizer".to_string(),
+                    intensity: 0.9,
+                    show_visualizer: true,
+                    prefer_spotify_art: true,
+                }),
+                home_layout: Some(CloudHomeLayout {
+                    sections: crate::models::default_home_sections(),
+                    pinned_playlist_names: vec!["Late Night FLAC".to_string()],
+                    custom_heading: "Studio Deck".to_string(),
+                    show_hero_stats: false,
+                    compact_cards: true,
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let (merged, changed) = merge_cloud_profile_settings(&local, 0, &remote);
+        assert!(changed);
+        assert_eq!(merged.music_dirs, vec!["/home/user/Lossless".to_string()]);
+        assert_eq!(merged.theme, "amoled");
+        assert_eq!(merged.gemini.api_key, "AIzaRemoteGemini");
+        assert_eq!(merged.spotify_canvas.client_id, "existing-id"); // not overwritten by blank remote
+        assert_eq!(merged.spotify_canvas.client_secret, "remote-sp-secret");
+        assert_eq!(merged.spotify_canvas.style, "visualizer");
+        assert_eq!(merged.home_layout.custom_heading, "Studio Deck");
+        assert!(!merged.home_layout.show_hero_stats);
+        assert!(merged.home_layout.compact_cards);
     }
 }

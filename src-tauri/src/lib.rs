@@ -12,9 +12,9 @@ mod updater;
 use audio::AudioEngine;
 use models::{
     AppSettings, AudioDevice, EqualizerSettings, GDriveBackupResult, GDriveCredentials, GDriveItem,
-    GDriveRestoreResult, GDriveStatus, GDriveSyncResult, LastFmAuthToken, LastFmStatus,
-    ListeningLogEntry, LyricsPayload, PipeWireStatus, PlaybackState, Playlist, SpotifyTrackVisual,
-    Track, TrackTechnicalInfo, UpdateInfo,
+    GDriveProfileSyncResult, GDriveRestoreResult, GDriveStatus, GDriveSyncResult, LastFmAuthToken,
+    LastFmStatus, ListeningLogEntry, LyricsPayload, PipeWireStatus, PlaybackState, Playlist,
+    SpotifyTrackVisual, Track, TrackTechnicalInfo, UpdateInfo,
 };
 use mpris::MprisHandle;
 use std::process::Command;
@@ -34,16 +34,18 @@ fn get_settings() -> AppSettings {
 #[tauri::command]
 fn save_settings(settings: AppSettings, state: State<AppState>) -> Result<AppSettings, String> {
     library::save_app_settings(&settings)?;
+    library::touch_profile_updated_at();
+    let refreshed = library::load_app_settings();
     state.audio.apply_initial_settings(
-        settings.bit_perfect,
-        settings.pipewire_auto_rate,
-        &settings.audio_device,
-        settings.volume,
-        &settings.replaygain_mode,
-        settings.gapless,
-        settings.eq.clone(),
+        refreshed.bit_perfect,
+        refreshed.pipewire_auto_rate,
+        &refreshed.audio_device,
+        refreshed.volume,
+        &refreshed.replaygain_mode,
+        refreshed.gapless,
+        refreshed.eq.clone(),
     );
-    Ok(settings)
+    Ok(refreshed)
 }
 
 #[tauri::command]
@@ -164,6 +166,7 @@ async fn pick_and_set_custom_app_icon(app: AppHandle) -> Result<Option<String>, 
     let mut settings = library::load_app_settings();
     settings.custom_app_icon = Some(saved_str.clone());
     library::save_app_settings(&settings)?;
+    library::touch_profile_updated_at();
     Ok(Some(saved_str))
 }
 
@@ -176,6 +179,7 @@ async fn reset_custom_app_icon(app: AppHandle) -> Result<(), String> {
     let mut settings = library::load_app_settings();
     settings.custom_app_icon = None;
     library::save_app_settings(&settings)?;
+    library::touch_profile_updated_at();
 
     if let Ok(default_img) = image::load_from_memory(include_bytes!("../icons/icon.png")) {
         let rgba = default_img.to_rgba8();
@@ -225,7 +229,9 @@ async fn get_track_technical_info(path: String) -> Result<TrackTechnicalInfo, St
 
 #[tauri::command]
 fn toggle_favorite(path: String) -> Result<bool, String> {
-    library::toggle_favorite(&path)
+    let fav = library::toggle_favorite(&path)?;
+    library::touch_profile_updated_at();
+    Ok(fav)
 }
 
 #[tauri::command]
@@ -361,27 +367,37 @@ fn get_playlists() -> Result<Vec<Playlist>, String> {
 
 #[tauri::command]
 fn create_playlist(name: String, description: Option<String>) -> Result<Playlist, String> {
-    library::create_playlist(&name, description.as_deref().unwrap_or(""))
+    let pl = library::create_playlist(&name, description.as_deref().unwrap_or(""))?;
+    library::touch_profile_updated_at();
+    Ok(pl)
 }
 
 #[tauri::command]
 fn rename_playlist(id: i64, name: String) -> Result<(), String> {
-    library::rename_playlist(id, &name)
+    library::rename_playlist(id, &name)?;
+    library::touch_profile_updated_at();
+    Ok(())
 }
 
 #[tauri::command]
 fn delete_playlist(id: i64) -> Result<(), String> {
-    library::delete_playlist(id)
+    library::delete_playlist(id)?;
+    library::touch_profile_updated_at();
+    Ok(())
 }
 
 #[tauri::command]
 fn add_tracks_to_playlist(playlist_id: i64, paths: Vec<String>) -> Result<(), String> {
-    library::add_tracks_to_playlist(playlist_id, &paths)
+    library::add_tracks_to_playlist(playlist_id, &paths)?;
+    library::touch_profile_updated_at();
+    Ok(())
 }
 
 #[tauri::command]
 fn remove_track_from_playlist(playlist_id: i64, path: String) -> Result<(), String> {
-    library::remove_track_from_playlist(playlist_id, &path)
+    library::remove_track_from_playlist(playlist_id, &path)?;
+    library::touch_profile_updated_at();
+    Ok(())
 }
 
 #[tauri::command]
@@ -401,12 +417,15 @@ async fn pick_and_set_playlist_cover(playlist_id: i64) -> Result<Option<String>,
     })
     .await
     .map_err(|e| e.to_string())??;
+    library::touch_profile_updated_at();
     Ok(Some(saved))
 }
 
 #[tauri::command]
 fn reset_playlist_cover(playlist_id: i64) -> Result<(), String> {
-    library::reset_playlist_cover(playlist_id)
+    library::reset_playlist_cover(playlist_id)?;
+    library::touch_profile_updated_at();
+    Ok(())
 }
 
 // ---------- Spotify Web API & Audio Canvas ----------
@@ -840,6 +859,21 @@ async fn gdrive_sync_listening_log() -> Result<GDriveSyncResult, String> {
 }
 
 #[tauri::command]
+async fn gdrive_sync_profile(app: AppHandle) -> Result<GDriveProfileSyncResult, String> {
+    let res = gdrive::sync_cloud_profile().await?;
+    if res.pulled_icon {
+        let settings = library::load_app_settings();
+        if let Some(icon_path) = settings.custom_app_icon.as_deref() {
+            let p = std::path::Path::new(icon_path);
+            if p.is_file() {
+                let _ = apply_window_icon(&app, p);
+            }
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
 fn gdrive_clear_cache() -> Result<GDriveStatus, String> {
     gdrive::clear_cache()
 }
@@ -977,6 +1011,7 @@ pub fn run() {
             gdrive_backup_listening_log,
             gdrive_restore_listening_log,
             gdrive_sync_listening_log,
+            gdrive_sync_profile,
             gdrive_clear_cache,
             check_for_updates,
             install_app_update,

@@ -120,13 +120,49 @@ pub fn save_custom_app_icon_from_file(source_path: &Path) -> Result<PathBuf, Str
     let dir = data_dir();
     let file_name = format!("custom-app-icon-{}.png", unix_now());
     let saved = save_custom_app_icon_to_dir(source_path, &dir, &file_name)?;
+    mirror_custom_app_icon_to_user_desktop(&saved);
+    Ok(saved)
+}
 
+pub fn save_custom_app_icon_bytes(png_bytes: &[u8]) -> Result<PathBuf, String> {
+    let img = image::load_from_memory(png_bytes)
+        .map_err(|e| format!("Invalid custom app icon bytes: {}", e))?;
+    let w = img.width();
+    let h = img.height();
+    let side = w.min(h).max(1);
+    let x = (w.saturating_sub(side)) / 2;
+    let y = (h.saturating_sub(side)) / 2;
+    let squared = img.crop_imm(x, y, side, side).resize_exact(
+        512,
+        512,
+        image::imageops::FilterType::Lanczos3,
+    );
+
+    let dir = data_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("custom-app-icon") && name.ends_with(".png") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    let out_path = dir.join(format!("custom-app-icon-{}.png", unix_now()));
+    squared
+        .save_with_format(&out_path, image::ImageFormat::Png)
+        .map_err(|e| format!("Failed saving custom app icon: {}", e))?;
+    mirror_custom_app_icon_to_user_desktop(&out_path);
+    Ok(out_path)
+}
+
+fn mirror_custom_app_icon_to_user_desktop(saved: &Path) {
     // Also mirror to ~/.local/share/icons/hicolor/512x512/apps/archivetune.png for desktop launchers
     let user_icon = user_hicolor_app_icon_path();
     if let Some(parent) = user_icon.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if fs::copy(&saved, &user_icon).is_ok() {
+    if fs::copy(saved, &user_icon).is_ok() {
         if let Some(icon_root) = dirs::data_local_dir().map(|d| d.join("icons/hicolor")) {
             let _ = std::process::Command::new("gtk-update-icon-cache")
                 .args(["-f", "-t"])
@@ -134,8 +170,6 @@ pub fn save_custom_app_icon_from_file(source_path: &Path) -> Result<PathBuf, Str
                 .output();
         }
     }
-
-    Ok(saved)
 }
 
 pub fn remove_custom_app_icon() -> Result<(), String> {
@@ -360,6 +394,12 @@ pub fn save_app_settings(settings: &AppSettings) -> Result<(), String> {
     Ok(())
 }
 
+pub fn touch_profile_updated_at() {
+    let mut settings = load_app_settings();
+    settings.gdrive.profile_updated_at = unix_now();
+    let _ = save_app_settings(&settings);
+}
+
 pub fn get_lyrics_offset(path: &str) -> i64 {
     let Ok(conn) = open_db() else {
         return 0;
@@ -460,6 +500,36 @@ pub fn toggle_favorite(path: &str) -> Result<bool, String> {
     )
     .map_err(|e| e.to_string())?;
     Ok(next != 0)
+}
+
+pub fn get_favorite_paths() -> Result<Vec<String>, String> {
+    let conn = open_db()?;
+    let mut stmt = conn
+        .prepare("SELECT path FROM tracks WHERE is_favorite = 1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .collect();
+    Ok(rows)
+}
+
+pub fn mark_favorites(paths: &[String]) -> Result<usize, String> {
+    let mut conn = open_db()?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut updated = 0usize;
+    for p in paths {
+        let changed = tx
+            .execute(
+                "UPDATE tracks SET is_favorite = 1 WHERE path = ?1 AND is_favorite = 0",
+                params![p],
+            )
+            .unwrap_or(0);
+        updated += changed;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
 }
 
 pub fn record_play_with_context(
@@ -988,6 +1058,46 @@ pub fn set_playlist_cover_from_file(playlist_id: i64, source_path: &Path) -> Res
     let dir = playlist_covers_dir();
     let saved = save_playlist_cover_to_dir(playlist_id, source_path, &dir)?;
     let saved_str = saved.to_string_lossy().to_string();
+    let conn = open_db()?;
+    conn.execute(
+        "UPDATE playlists SET custom_cover_path = ?1 WHERE id = ?2",
+        params![saved_str, playlist_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(saved_str)
+}
+
+pub fn save_playlist_cover_bytes(playlist_id: i64, png_bytes: &[u8]) -> Result<String, String> {
+    let img = image::load_from_memory(png_bytes)
+        .map_err(|e| format!("Invalid playlist cover bytes: {}", e))?;
+    let w = img.width();
+    let h = img.height();
+    let side = w.min(h).max(1);
+    let x = (w.saturating_sub(side)) / 2;
+    let y = (h.saturating_sub(side)) / 2;
+    let squared = img.crop_imm(x, y, side, side).resize_exact(
+        640,
+        640,
+        image::imageops::FilterType::Lanczos3,
+    );
+
+    let dir = playlist_covers_dir();
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let prefix = format!("playlist-{}-", playlist_id);
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with(&prefix) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    let out_path = dir.join(format!("playlist-{}-{}.png", playlist_id, unix_now()));
+    squared
+        .save_with_format(&out_path, image::ImageFormat::Png)
+        .map_err(|e| format!("Failed saving playlist cover: {}", e))?;
+    let saved_str = out_path.to_string_lossy().to_string();
     let conn = open_db()?;
     conn.execute(
         "UPDATE playlists SET custom_cover_path = ?1 WHERE id = ?2",

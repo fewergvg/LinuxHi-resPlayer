@@ -19,6 +19,8 @@ data class StoredGoogleTokens(
     val userName: String?,
     val backupFolderId: String?,
     val backupFileId: String?,
+    val profileFileId: String? = null,
+    val profileUpdatedAt: Long = 0L,
     val lastSyncedAt: Long?,
     val lastSyncedCount: Int?,
 )
@@ -99,6 +101,8 @@ class SettingsStore(context: Context) {
             userName = prefs.getString("gdrive_user_name", null),
             backupFolderId = prefs.getString("gdrive_backup_folder_id", null),
             backupFileId = prefs.getString("gdrive_backup_file_id", null),
+            profileFileId = prefs.getString("gdrive_profile_file_id", null),
+            profileUpdatedAt = prefs.getLong("gdrive_profile_updated_at", 0L),
             lastSyncedAt = if (prefs.contains("gdrive_last_synced_at")) {
                 prefs.getLong("gdrive_last_synced_at", 0L)
             } else null,
@@ -106,6 +110,12 @@ class SettingsStore(context: Context) {
                 prefs.getInt("gdrive_last_synced_count", 0)
             } else null,
         )
+    }
+
+    fun touchProfileUpdatedAt(): Long {
+        val now = System.currentTimeMillis() / 1000L
+        prefs.edit().putLong("gdrive_profile_updated_at", now).apply()
+        return now
     }
 
     fun saveGoogleTokens(tokens: StoredGoogleTokens) {
@@ -120,6 +130,8 @@ class SettingsStore(context: Context) {
             putNullableString("gdrive_user_name", tokens.userName)
             putNullableString("gdrive_backup_folder_id", tokens.backupFolderId)
             putNullableString("gdrive_backup_file_id", tokens.backupFileId)
+            putNullableString("gdrive_profile_file_id", tokens.profileFileId)
+            putLong("gdrive_profile_updated_at", tokens.profileUpdatedAt)
             if (tokens.lastSyncedAt != null) putLong("gdrive_last_synced_at", tokens.lastSyncedAt)
             else remove("gdrive_last_synced_at")
             if (tokens.lastSyncedCount != null) putInt("gdrive_last_synced_count", tokens.lastSyncedCount)

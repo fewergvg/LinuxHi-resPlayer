@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   LyricsPayload,
@@ -13,6 +13,8 @@ import { formatAudioSpec, formatTime, isHiResTrack } from "../utils";
 import { AudioCanvas } from "./AudioCanvas";
 import { SyncedLyrics } from "./SyncedLyrics";
 import {
+  Check,
+  ChevronDown,
   Disc3,
   ExternalLink,
   Film,
@@ -124,7 +126,9 @@ export function NowPlayingView({
 }: Props) {
   const [draggingPos, setDraggingPos] = useState<number | null>(null);
   const [showSleepMenu, setShowSleepMenu] = useState(false);
+  const [showCanvasStyleMenu, setShowCanvasStyleMenu] = useState(false);
   const [canvasFullscreen, setCanvasFullscreen] = useState(false);
+  const canvasMenuRef = useRef<HTMLDivElement | null>(null);
 
   const durationMs = Math.max(1, playback.durationMs || track?.durationMs || 1);
   const displayPos = draggingPos !== null ? draggingPos : playback.positionMs;
@@ -133,6 +137,17 @@ export function NowPlayingView({
   useEffect(() => {
     setDraggingPos(null);
   }, [track?.path]);
+
+  useEffect(() => {
+    if (!showCanvasStyleMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (canvasMenuRef.current && !canvasMenuRef.current.contains(e.target as Node)) {
+        setShowCanvasStyleMenu(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    return () => window.removeEventListener("mousedown", onPointerDown);
+  }, [showCanvasStyleMenu]);
 
   const sp = playback.signalPath;
   const spColor =
@@ -393,23 +408,48 @@ export function NowPlayingView({
 
               {spotifyCanvas.enabled && (
                 <>
-                  <select
-                    className="canvas-style-select"
-                    value={spotifyCanvas.style}
-                    onChange={(e) =>
-                      onUpdateSpotifyCanvas({
-                        ...spotifyCanvas,
-                        style: e.target.value as SpotifyCanvasStyle,
-                      })
-                    }
-                    title="Canvas Visual Mode"
-                  >
-                    {CANVAS_STYLES.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {st.label}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="canvas-style-dropdown" ref={canvasMenuRef}>
+                    <button
+                      type="button"
+                      className="pill-btn sm canvas-style-trigger"
+                      aria-expanded={showCanvasStyleMenu}
+                      onClick={() => setShowCanvasStyleMenu((v) => !v)}
+                      title="Canvas Visual Mode"
+                    >
+                      <span>
+                        {CANVAS_STYLES.find((st) => st.id === spotifyCanvas.style)?.label || "Aurora"}
+                      </span>
+                      <ChevronDown size={13} />
+                    </button>
+
+                    {showCanvasStyleMenu && (
+                      <div className="popover-menu canvas-style-menu" role="listbox">
+                        <div className="popover-title">Canvas Style</div>
+                        {CANVAS_STYLES.map((st) => {
+                          const selected = spotifyCanvas.style === st.id;
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              role="option"
+                              aria-selected={selected}
+                              className={`popover-item ${selected ? "active" : ""}`}
+                              onClick={() => {
+                                onUpdateSpotifyCanvas({
+                                  ...spotifyCanvas,
+                                  style: st.id,
+                                });
+                                setShowCanvasStyleMenu(false);
+                              }}
+                            >
+                              <span>{st.label}</span>
+                              {selected && <Check size={13} />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
 
                   {track && (
                     <button

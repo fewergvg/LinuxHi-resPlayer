@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
 object SpotifyCanvasClient {
     private const val TOKEN_URL = "https://accounts.spotify.com/api/token"
     private const val API_BASE = "https://api.spotify.com/v1"
-    private const val USER_AGENT = "Symphotific-Android/0.4.0"
+    private const val USER_AGENT = "Symphotific-Android/0.4.1"
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)

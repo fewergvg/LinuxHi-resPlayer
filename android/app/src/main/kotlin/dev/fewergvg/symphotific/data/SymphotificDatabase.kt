@@ -105,6 +105,26 @@ class SymphotificDatabase(context: Context) :
         return set
     }
 
+    fun markFavorites(paths: List<String>): Int {
+        if (paths.isEmpty()) return 0
+        val db = writableDatabase
+        var added = 0
+        db.beginTransaction()
+        try {
+            for (p in paths) {
+                if (p.isBlank()) continue
+                val cv = ContentValues().apply { put("track_path", p) }
+                if (db.insertWithOnConflict("favorites", null, cv, SQLiteDatabase.CONFLICT_IGNORE) != -1L) {
+                    added++
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return added
+    }
+
     fun toggleFavorite(trackPath: String): Boolean {
         val db = writableDatabase
         val exists = db.rawQuery(

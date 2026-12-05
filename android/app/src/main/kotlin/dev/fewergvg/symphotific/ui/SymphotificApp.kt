@@ -2192,7 +2192,7 @@ private fun SettingsScreen(
                 Text("Google Account & Cross-Device Sync", fontWeight = FontWeight.Bold)
                 Text(
                     if (driveStatus.connected) "Signed in: ${driveStatus.userEmail ?: "Google User"} (${driveStatus.lastSyncedCount ?: 0} synced plays)"
-                    else "Syncs listening history with Linux Symphotific automatically",
+                    else "Syncs API keys, IDs, settings, Home layout, playlists, covers & Listening Log across devices",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

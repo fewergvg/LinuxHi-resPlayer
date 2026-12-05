@@ -78,17 +78,13 @@ object AppIconManager {
         return ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
     }
 
-    private fun saveSquarePngFromUri(
+    private fun saveSquarePngFromBitmap(
         context: Context,
-        uri: Uri,
+        raw: Bitmap,
         subDirName: String,
         filePrefix: String,
         targetSize: Int,
     ): File {
-        val raw = context.contentResolver.openInputStream(uri)?.use { ins ->
-            BitmapFactory.decodeStream(ins)
-        } ?: error("Could not decode selected image")
-
         val crop = computeCenterSquareCrop(raw.width, raw.height)
         val square = Bitmap.createBitmap(raw, crop[0], crop[1], crop[2], crop[2])
         val scaled = if (square.width != targetSize || square.height != targetSize) {
@@ -113,6 +109,54 @@ object AppIconManager {
         if (square != raw) square.recycle()
         raw.recycle()
         return outFile
+    }
+
+    private fun saveSquarePngFromUri(
+        context: Context,
+        uri: Uri,
+        subDirName: String,
+        filePrefix: String,
+        targetSize: Int,
+    ): File {
+        val raw = context.contentResolver.openInputStream(uri)?.use { ins ->
+            BitmapFactory.decodeStream(ins)
+        } ?: error("Could not decode selected image")
+        return saveSquarePngFromBitmap(context, raw, subDirName, filePrefix, targetSize)
+    }
+
+    fun saveCustomIconBytes(context: Context, bytes: ByteArray): File {
+        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: error("Could not decode custom icon bytes")
+        clearCustomIcon(context)
+        val crop = computeCenterSquareCrop(raw.width, raw.height)
+        val square = Bitmap.createBitmap(raw, crop[0], crop[1], crop[2], crop[2])
+        val scaled = if (square.width != 512 || square.height != 512) {
+            Bitmap.createScaledBitmap(square, 512, 512, true)
+        } else {
+            square
+        }
+        val outFile = File(context.filesDir, "custom_app_icon_${System.currentTimeMillis()}.png")
+        FileOutputStream(outFile).use { fos ->
+            check(scaled.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                "Failed encoding custom icon PNG"
+            }
+        }
+        if (scaled != square) scaled.recycle()
+        if (square != raw) square.recycle()
+        raw.recycle()
+        return outFile
+    }
+
+    fun savePlaylistCoverBytes(context: Context, playlistId: Long, bytes: ByteArray): File {
+        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: error("Could not decode playlist cover bytes")
+        return saveSquarePngFromBitmap(
+            context = context,
+            raw = raw,
+            subDirName = "playlist_covers",
+            filePrefix = "playlist_${playlistId}_",
+            targetSize = 640,
+        )
     }
 
     fun savePlaylistCoverFromUri(context: Context, playlistId: Long, uri: Uri): File {

@@ -355,6 +355,10 @@ pub struct GoogleDriveSettings {
     pub user_name: Option<String>,
     pub backup_folder_id: Option<String>,
     pub backup_file_id: Option<String>,
+    #[serde(default)]
+    pub profile_file_id: Option<String>,
+    #[serde(default)]
+    pub profile_updated_at: i64,
     pub last_backup_at: Option<i64>,
     pub last_backup_count: Option<u32>,
     #[serde(default = "default_true")]
@@ -375,6 +379,8 @@ impl Default for GoogleDriveSettings {
             user_name: None,
             backup_folder_id: None,
             backup_file_id: None,
+            profile_file_id: None,
+            profile_updated_at: 0,
             last_backup_at: None,
             last_backup_count: None,
             auto_backup_log: true,
@@ -439,6 +445,17 @@ pub struct GDriveSyncResult {
     pub pulled: usize,
     pub pushed: usize,
     pub total: usize,
+    pub synced_at: i64,
+    pub file_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GDriveProfileSyncResult {
+    pub pulled_settings: bool,
+    pub pulled_playlists: usize,
+    pub pulled_icon: bool,
+    pub pushed: bool,
     pub synced_at: i64,
     pub file_name: String,
 }

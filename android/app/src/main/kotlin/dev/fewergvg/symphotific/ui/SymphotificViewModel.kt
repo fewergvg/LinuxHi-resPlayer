@@ -131,6 +131,7 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
 
     private var pendingOAuth: PendingOAuthCode? = null
     private var debouncedSyncJob: Job? = null
+    private var debouncedProfileSyncJob: Job? = null
     private var lastLoadedLyricsPath: String? = null
     private var lastAiAnnotatedKey: String? = null
     private var lastCanvasPath: String? = null
@@ -203,7 +204,9 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
         val prev = _settings.value
         _settings.value = next
         settingsStore.saveSettings(next)
+        settingsStore.touchProfileUpdatedAt()
         playerController.refreshUsbStatus()
+        scheduleAutoProfileSync()
         if (prev.canvasEnabled != next.canvasEnabled ||
             prev.spotifyClientId != next.spotifyClientId ||
             prev.spotifyClientSecret != next.spotifyClientSecret
@@ -225,8 +228,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
                 @Suppress("DEPRECATION")
                 ctx.packageManager.getPackageInfo(ctx.packageName, 0)
             }
-            info.versionName?.takeIf { it.isNotBlank() } ?: "0.4.0"
-        }.getOrDefault("0.4.0")
+            info.versionName?.takeIf { it.isNotBlank() } ?: "0.4.1"
+        }.getOrDefault("0.4.1")
     }
 
     fun checkForUpdates(silent: Boolean = false) {
@@ -325,6 +328,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
             _tracks.value = _tracks.value.map {
                 if (it.path == trackPath) it.copy(isFavorite = nextFav) else it
             }
+            settingsStore.touchProfileUpdatedAt()
+            scheduleAutoProfileSync()
         }
     }
 
@@ -340,6 +345,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
             runCatching {
                 db.createPlaylist(name, description)
                 _playlists.value = db.getPlaylists()
+                settingsStore.touchProfileUpdatedAt()
+                scheduleAutoProfileSync()
                 showToast("Created playlist \"$name\"")
             }.onFailure { showToast(it.message ?: "Failed creating playlist") }
         }
@@ -349,6 +356,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             db.deletePlaylist(playlistId)
             _playlists.value = db.getPlaylists()
+            settingsStore.touchProfileUpdatedAt()
+            scheduleAutoProfileSync()
             showToast("Playlist deleted")
         }
     }
@@ -357,6 +366,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             db.addTracksToPlaylist(playlistId, listOf(path))
             _playlists.value = db.getPlaylists()
+            settingsStore.touchProfileUpdatedAt()
+            scheduleAutoProfileSync()
             val name = _playlists.value.firstOrNull { it.id == playlistId }?.name ?: "Playlist"
             showToast("Added track to \"$name\"")
         }
@@ -366,6 +377,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) {
             db.removeTrackFromPlaylist(playlistId, path)
             _playlists.value = db.getPlaylists()
+            settingsStore.touchProfileUpdatedAt()
+            scheduleAutoProfileSync()
         }
     }
 
@@ -374,6 +387,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
             runCatching {
                 db.renamePlaylist(playlistId, newName)
                 _playlists.value = db.getPlaylists()
+                settingsStore.touchProfileUpdatedAt()
+                scheduleAutoProfileSync()
                 showToast("Renamed playlist to \"${newName.trim()}\"")
             }.onFailure { showToast(it.message ?: "Failed renaming playlist") }
         }
@@ -385,6 +400,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
                 val file = AppIconManager.savePlaylistCoverFromUri(getApplication(), playlistId, uri)
                 db.updatePlaylistCover(playlistId, file.absolutePath)
                 _playlists.value = db.getPlaylists()
+                settingsStore.touchProfileUpdatedAt()
+                scheduleAutoProfileSync()
                 showToast("Playlist cover updated")
             }.onFailure { e ->
                 showToast("Failed setting playlist cover: ${e.message ?: e}")
@@ -397,6 +414,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
             AppIconManager.clearPlaylistCover(getApplication(), playlistId)
             db.updatePlaylistCover(playlistId, null)
             _playlists.value = db.getPlaylists()
+            settingsStore.touchProfileUpdatedAt()
+            scheduleAutoProfileSync()
             showToast("Playlist cover reset")
         }
     }
@@ -650,6 +669,8 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 db.addTracksToPlaylist(plId, uris)
                 _playlists.value = db.getPlaylists()
+                settingsStore.touchProfileUpdatedAt()
+                scheduleAutoProfileSync()
                 showToast("Added ${uris.size} Drive track${if (uris.size == 1) "" else "s"} to \"$plName\"")
             }.onFailure { showToast("Playlist error: ${it.message}") }
         }
@@ -686,27 +707,53 @@ class SymphotificViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private fun scheduleAutoProfileSync() {
+        if (!_driveStatus.value.connected || !_settings.value.gdriveAutoSyncLog) return
+        debouncedProfileSyncJob?.cancel()
+        debouncedProfileSyncJob = viewModelScope.launch {
+            delay(3_500L)
+            runCatching { driveClient.syncCloudProfile() }
+        }
+    }
+
     fun syncListeningLogNow(silent: Boolean = false) {
         if (!_driveStatus.value.connected) return
         if (_syncingLog.value) return
         viewModelScope.launch {
             _syncingLog.value = true
             runCatching {
-                driveClient.syncListeningLog()
-            }.onSuccess { res ->
+                val profileRes = runCatching { driveClient.syncCloudProfile() }.getOrNull()
+                val logRes = driveClient.syncListeningLog()
+                profileRes to logRes
+            }.onSuccess { (profileRes, logRes) ->
                 _driveStatus.value = driveClient.getStatus()
-                if (res.pulled > 0) {
+                if (profileRes != null && (profileRes.pulledSettings || profileRes.pulledPlaylists > 0 || profileRes.pulledIcon)) {
+                    val refreshed = settingsStore.loadSettings()
+                    _settings.value = refreshed
+                    _homeLayout.value = SettingsStore.decodeHomeLayout(refreshed.homeLayoutJson)
+                    _playlists.value = withContext(Dispatchers.IO) { db.getPlaylists() }
+                    val favs = withContext(Dispatchers.IO) { db.getFavoritePaths() }
+                    _tracks.value = _tracks.value.map { it.copy(isFavorite = it.path in favs) }
+                    playback.value.currentTrack?.let { refreshCanvasForTrack(it) }
+                }
+                if (logRes.pulled > 0) {
                     _listeningLog.value = withContext(Dispatchers.IO) { db.getListeningLog() }
                 }
                 if (!silent) {
-                    val msg = if (res.pulled > 0 || res.pushed > 0) {
-                        "Synced with Google (${res.pulled} pulled, ${res.pushed} pushed • ${res.total} total)"
+                    val restoredBits = ArrayList<String>()
+                    if (profileRes?.pulledSettings == true) restoredBits += "keys/settings"
+                    if ((profileRes?.pulledPlaylists ?: 0) > 0) restoredBits += "${profileRes!!.pulledPlaylists} playlists"
+                    if (profileRes?.pulledIcon == true) restoredBits += "app icon"
+                    val msg = if (restoredBits.isNotEmpty()) {
+                        "Restored ${restoredBits.joinToString(", ")} & synced log (${logRes.total} plays)"
+                    } else if (logRes.pulled > 0 || logRes.pushed > 0 || profileRes?.pushed == true) {
+                        "Synced profile & log with Google (${logRes.pulled} pulled, ${logRes.pushed} pushed • ${logRes.total} total)"
                     } else {
-                        "Listening log up to date (${res.total} plays)"
+                        "Cloud profile & log up to date (${logRes.total} plays)"
                     }
                     showToast(msg)
-                } else if (res.pulled > 0) {
-                    showToast("Synced ${res.pulled} new play${if (res.pulled == 1) "" else "s"} from another device")
+                } else if (logRes.pulled > 0 || profileRes?.pulledSettings == true || (profileRes?.pulledPlaylists ?: 0) > 0) {
+                    showToast("Synced keys, playlists & log from Google Drive")
                 }
             }.onFailure { e ->
                 if (!silent) showToast("Sync failed: ${e.message ?: e}")

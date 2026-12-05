@@ -234,4 +234,63 @@ class SymphotificUnitTest {
         assertFalse(decoded.sections[1].visible)
         assertTrue(decoded.sections.size >= HomeLayoutConfig.DEFAULT_SECTIONS.size)
     }
+
+    @Test
+    fun merges_cloud_profile_api_keys_and_layout_on_fresh_device() {
+        val local = dev.fewergvg.symphotific.model.AppSettings(
+            spotifyClientId = "existing-android-id",
+            spotifyClientSecret = "",
+            geminiApiKey = "",
+        )
+        val remoteJson = org.json.JSONObject(
+            """
+            {
+              "updatedAt": 1796463000,
+              "settings": {
+                "theme": "amoled",
+                "autoCheckUpdates": true,
+                "gemini": {
+                  "enabled": true,
+                  "apiKey": "AIzaCloudKey",
+                  "model": "gemini-3.5-flash-lite",
+                  "targetLanguage": "Japanese",
+                  "showRomanization": true,
+                  "showTranslation": false,
+                  "autoGenerate": true
+                },
+                "spotifyCanvas": {
+                  "enabled": true,
+                  "clientId": "",
+                  "clientSecret": "sp-secret-cloud",
+                  "style": "visualizer",
+                  "showVisualizer": true,
+                  "preferSpotifyArt": false
+                },
+                "homeLayout": {
+                  "customHeading": "Audiophile Vault",
+                  "showHeroStats": false,
+                  "sections": [
+                    {"id": "playlists", "visible": true},
+                    {"id": "hero", "visible": false}
+                  ]
+                }
+              }
+            }
+            """.trimIndent()
+        )
+        val (merged, changed) = GoogleDriveSyncClient.mergeRemoteProfileIntoSettings(local, 0L, remoteJson)
+        assertTrue(changed)
+        assertEquals("AMOLED", merged.theme.name)
+        assertEquals("AIzaCloudKey", merged.geminiApiKey)
+        assertEquals("Japanese", merged.geminiTargetLanguage)
+        assertFalse(merged.showTranslation)
+        assertEquals("existing-android-id", merged.spotifyClientId)
+        assertEquals("sp-secret-cloud", merged.spotifyClientSecret)
+        assertEquals("visualizer", merged.canvasStyle)
+        assertFalse(merged.canvasPreferSpotifyArt)
+        val decodedHome = SettingsStore.decodeHomeLayout(merged.homeLayoutJson)
+        assertEquals("Audiophile Vault", decodedHome.customHeading)
+        assertFalse(decodedHome.showHeroStats)
+        assertEquals("playlists", decodedHome.sections[0].id)
+    }
 }

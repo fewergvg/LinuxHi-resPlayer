@@ -4,13 +4,19 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
+import dev.fewergvg.symphotific.data.AppIconManager
 import dev.fewergvg.symphotific.data.SettingsStore
 import dev.fewergvg.symphotific.data.SymphotificDatabase
+import dev.fewergvg.symphotific.model.AppSettings
 import dev.fewergvg.symphotific.model.DownloadProgress
 import dev.fewergvg.symphotific.model.DriveItem
 import dev.fewergvg.symphotific.model.DriveStatus
 import dev.fewergvg.symphotific.model.DriveSyncResult
+import dev.fewergvg.symphotific.model.HomeLayoutConfig
+import dev.fewergvg.symphotific.model.HomeSectionConfig
 import dev.fewergvg.symphotific.model.ListeningLogEntry
+import dev.fewergvg.symphotific.model.Playlist
+import dev.fewergvg.symphotific.model.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,6 +60,15 @@ sealed class OAuthConnectOutcome {
     data class Connected(val status: DriveStatus) : OAuthConnectOutcome()
     data class DeferredToForeground(val pending: PendingOAuthCode) : OAuthConnectOutcome()
 }
+
+data class CloudProfileSyncResult(
+    val pulledSettings: Boolean,
+    val pulledPlaylists: Int,
+    val pulledIcon: Boolean,
+    val pushed: Boolean,
+    val syncedAt: Long,
+    val fileName: String,
+)
 
 class GoogleDriveSyncClient(
     private val context: Context,
@@ -616,6 +631,397 @@ class GoogleDriveSyncClient(
         }
     }
 
+    suspend fun syncCloudProfile(): CloudProfileSyncResult = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val token = ensureAccessToken()
+            val folderId = findOrCreateBackupFolder(token)
+            val existingFileId = findExistingFileByNames(
+                token = token,
+                folderId = folderId,
+                savedId = settingsStore.loadGoogleTokens().profileFileId,
+                names = listOf(PROFILE_SYNC_FILE_NAME),
+            )
+
+            var remoteJson: JSONObject? = null
+            if (!existingFileId.isNullOrBlank()) {
+                val dlReq = Request.Builder()
+                    .url("$DRIVE_API_BASE/files/$existingFileId?alt=media")
+                    .header("Authorization", "Bearer $token")
+                    .header("User-Agent", USER_AGENT)
+                    .build()
+                http.newCall(dlReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
+                        runCatching { JSONObject(raw) }.onSuccess { remoteJson = it }
+                    }
+                }
+            }
+
+            val localSettings = settingsStore.loadSettings()
+            val localTokens = settingsStore.loadGoogleTokens()
+            val localUpdatedAt = localTokens.profileUpdatedAt
+            val remoteUpdatedAt = remoteJson?.optLong("updatedAt", 0L) ?: 0L
+            val remoteNewer = localUpdatedAt == 0L || remoteUpdatedAt > localUpdatedAt
+
+            var nextSettings = localSettings
+            var pulledSettings = false
+            var pulledPlaylists = 0
+            var pulledIcon = false
+
+            val rJson = remoteJson
+            if (rJson != null) {
+                val (mergedSettings, sChanged) = mergeRemoteProfileIntoSettings(localSettings, localUpdatedAt, rJson)
+                nextSettings = mergedSettings
+                pulledSettings = sChanged
+
+                // Custom app icon restore
+                val remoteIconB64 = rJson.optString("customAppIconPngBase64", "").trim()
+                if (remoteIconB64.isNotEmpty()) {
+                    val localIconPath = nextSettings.customIconPath
+                    val localIconMissing = localIconPath.isNullOrBlank() || !File(localIconPath).isFile
+                    if (localIconMissing || remoteNewer) {
+                        runCatching {
+                            val bytes = Base64.decode(remoteIconB64, Base64.DEFAULT)
+                            val saved = AppIconManager.saveCustomIconBytes(context, bytes)
+                            nextSettings = nextSettings.copy(customIconPath = saved.absolutePath)
+                            pulledIcon = true
+                            pulledSettings = true
+                        }
+                    }
+                }
+
+                // Playlists & covers merge
+                val remotePls = rJson.optJSONArray("playlists")
+                if (remotePls != null && remotePls.length() > 0) {
+                    val localPls = db.getPlaylists().toMutableList()
+                    for (i in 0 until remotePls.length()) {
+                        val rpl = remotePls.optJSONObject(i) ?: continue
+                        val name = rpl.optString("name", "").trim()
+                        if (name.isEmpty()) continue
+                        val desc = rpl.optString("description", "")
+                        val key = name.lowercase(Locale.ROOT)
+                        var targetPl = localPls.firstOrNull { it.name.trim().lowercase(Locale.ROOT) == key }
+                        if (targetPl == null) {
+                            targetPl = db.createPlaylist(name, desc)
+                            localPls += targetPl
+                            pulledPlaylists++
+                        }
+
+                        val existingSet = targetPl.trackPaths.toHashSet()
+                        val tracksArr = rpl.optJSONArray("trackPaths")
+                        val toAdd = ArrayList<String>()
+                        if (tracksArr != null) {
+                            for (j in 0 until tracksArr.length()) {
+                                val p = tracksArr.optString(j, "")
+                                if (p.isNotBlank() && !existingSet.contains(p)) {
+                                    toAdd += p
+                                }
+                            }
+                        }
+                        if (toAdd.isNotEmpty()) {
+                            db.addTracksToPlaylist(targetPl.id, toAdd)
+                        }
+
+                        val coverB64 = rpl.optString("coverPngBase64", "").trim()
+                        if (coverB64.isNotEmpty()) {
+                            val existingCover = targetPl.coverPath
+                            val needCover = existingCover.isNullOrBlank() || !File(existingCover).isFile || remoteNewer
+                            if (needCover) {
+                                runCatching {
+                                    val bytes = Base64.decode(coverB64, Base64.DEFAULT)
+                                    val saved = AppIconManager.savePlaylistCoverBytes(context, targetPl.id, bytes)
+                                    db.updatePlaylistCover(targetPl.id, saved.absolutePath)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Favorites union merge
+                val favArr = rJson.optJSONArray("favorites")
+                if (favArr != null && favArr.length() > 0) {
+                    val incomingFavs = ArrayList<String>(favArr.length())
+                    for (i in 0 until favArr.length()) {
+                        val p = favArr.optString(i, "")
+                        if (p.isNotBlank()) incomingFavs += p
+                    }
+                    db.markFavorites(incomingFavs)
+                }
+
+                // Resolve pinnedPlaylistNames -> pinnedPlaylistIds when remote is newer
+                val rh = rJson.optJSONObject("settings")?.optJSONObject("homeLayout")
+                if (remoteNewer && rh != null && rh.has("pinnedPlaylistNames")) {
+                    val pinnedNamesArr = rh.optJSONArray("pinnedPlaylistNames")
+                    val latestPls = db.getPlaylists()
+                    val byName = latestPls.associateBy { it.name.trim().lowercase(Locale.ROOT) }
+                    val resolvedIds = ArrayList<Long>()
+                    if (pinnedNamesArr != null) {
+                        for (i in 0 until pinnedNamesArr.length()) {
+                            val n = pinnedNamesArr.optString(i, "").trim().lowercase(Locale.ROOT)
+                            byName[n]?.let { resolvedIds += it.id }
+                        }
+                    }
+                    val curHome = SettingsStore.decodeHomeLayout(nextSettings.homeLayoutJson)
+                    val updatedHome = curHome.copy(pinnedPlaylistIds = resolvedIds)
+                    nextSettings = nextSettings.copy(homeLayoutJson = SettingsStore.encodeHomeLayout(updatedHome))
+                    pulledSettings = true
+                }
+            }
+
+            settingsStore.saveSettings(nextSettings)
+
+            val finalPlaylists = db.getPlaylists()
+            val mergedFavs = LinkedHashSet<String>(db.getFavoritePaths())
+            rJson?.optJSONArray("favorites")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val p = arr.optString(i, "")
+                    if (p.isNotBlank()) mergedFavs += p
+                }
+            }
+
+            val rSettings = rJson?.optJSONObject("settings")
+            val rGemKey = rSettings?.optJSONObject("gemini")?.optString("apiKey", "")?.trim().orEmpty()
+            val rSpId = rSettings?.optJSONObject("spotifyCanvas")?.optString("clientId", "")?.trim().orEmpty()
+            val rSpSec = rSettings?.optJSONObject("spotifyCanvas")?.optString("clientSecret", "")?.trim().orEmpty()
+            val rPlCount = rJson?.optJSONArray("playlists")?.length() ?: 0
+            val rFavCount = rJson?.optJSONArray("favorites")?.length() ?: 0
+            val rHasIcon = !rJson?.optString("customAppIconPngBase64", "").isNullOrBlank()
+            val localIconB64 = encodeSmallFileBase64(nextSettings.customIconPath)
+                ?: rJson?.optString("customAppIconPngBase64", "")?.takeIf { it.isNotBlank() }
+
+            val shouldPush = rJson == null ||
+                localUpdatedAt > remoteUpdatedAt ||
+                (rGemKey.isEmpty() && nextSettings.geminiApiKey.isNotBlank()) ||
+                (rSpId.isEmpty() && nextSettings.spotifyClientId.isNotBlank()) ||
+                (rSpSec.isEmpty() && nextSettings.spotifyClientSecret.isNotBlank()) ||
+                finalPlaylists.size > rPlCount ||
+                mergedFavs.size > rFavCount ||
+                (!rHasIcon && !localIconB64.isNullOrBlank())
+
+            val nowSecs = System.currentTimeMillis() / 1000L
+            val docUpdatedAt = if (localUpdatedAt > remoteUpdatedAt) localUpdatedAt else maxOf(remoteUpdatedAt, nowSecs)
+
+            var finalProfileId = existingFileId ?: ""
+            var pushed = false
+            if (shouldPush) {
+                val payload = buildCloudProfileJson(
+                    settings = nextSettings,
+                    playlists = finalPlaylists,
+                    favorites = mergedFavs.toList(),
+                    customIconB64 = localIconB64,
+                    existingRemoteJson = rJson,
+                    updatedAt = docUpdatedAt,
+                )
+                finalProfileId = uploadDriveJsonFile(
+                    token = token,
+                    folderId = folderId,
+                    existingFileId = existingFileId,
+                    fileName = PROFILE_SYNC_FILE_NAME,
+                    payloadJson = payload.toString(2),
+                )
+                pushed = true
+            }
+
+            val curTok = settingsStore.loadGoogleTokens()
+            settingsStore.saveGoogleTokens(
+                curTok.copy(
+                    backupFolderId = folderId,
+                    profileFileId = finalProfileId.takeIf { it.isNotBlank() } ?: curTok.profileFileId,
+                    profileUpdatedAt = maxOf(docUpdatedAt, curTok.profileUpdatedAt),
+                )
+            )
+
+            CloudProfileSyncResult(
+                pulledSettings = pulledSettings,
+                pulledPlaylists = pulledPlaylists,
+                pulledIcon = pulledIcon,
+                pushed = pushed,
+                syncedAt = nowSecs,
+                fileName = PROFILE_SYNC_FILE_NAME,
+            )
+        }
+    }
+
+    private fun encodeSmallFileBase64(path: String?): String? {
+        if (path.isNullOrBlank()) return null
+        val f = File(path)
+        if (!f.isFile) return null
+        val len = f.length()
+        if (len <= 0L || len > MAX_SYNC_IMAGE_BYTES) return null
+        return runCatching { Base64.encodeToString(f.readBytes(), Base64.NO_WRAP) }.getOrNull()
+    }
+
+    private fun buildCloudProfileJson(
+        settings: AppSettings,
+        playlists: List<Playlist>,
+        favorites: List<String>,
+        customIconB64: String?,
+        existingRemoteJson: JSONObject?,
+        updatedAt: Long,
+    ): JSONObject {
+        val homeCfg = SettingsStore.decodeHomeLayout(settings.homeLayoutJson)
+        val idToName = playlists.associate { it.id to it.name }
+        val pinnedNamesArr = JSONArray().apply {
+            homeCfg.pinnedPlaylistIds.mapNotNull { idToName[it] }.forEach { put(it) }
+        }
+        val sectionsArr = JSONArray().apply {
+            homeCfg.sections.forEach { sec ->
+                put(JSONObject().put("id", sec.id).put("visible", sec.visible))
+            }
+        }
+        val remoteHomeObj = existingRemoteJson?.optJSONObject("settings")?.optJSONObject("homeLayout")
+        val homeObj = JSONObject().apply {
+            put("sections", sectionsArr)
+            put("pinnedPlaylistNames", pinnedNamesArr)
+            put("customHeading", homeCfg.customHeading)
+            put("showHeroStats", homeCfg.showHeroStats)
+            put("compactCards", remoteHomeObj?.optBoolean("compactCards", false) ?: false)
+        }
+
+        val remoteGemini = existingRemoteJson?.optJSONObject("settings")?.optJSONObject("gemini")
+        val geminiObj = JSONObject().apply {
+            put("enabled", settings.geminiEnabled)
+            put("apiKey", settings.geminiApiKey)
+            put("model", settings.geminiModel)
+            put("targetLanguage", settings.geminiTargetLanguage)
+            put("showRomanization", settings.showRomanization)
+            put("showTranslation", settings.showTranslation)
+            put("autoGenerate", settings.autoGenerateAiLyrics)
+            if (settings.geminiApiKey.isBlank() && remoteGemini != null) {
+                val rk = remoteGemini.optString("apiKey", "")
+                if (rk.isNotBlank()) put("apiKey", rk)
+            }
+        }
+
+        val remoteSpotify = existingRemoteJson?.optJSONObject("settings")?.optJSONObject("spotifyCanvas")
+        val spotifyObj = JSONObject().apply {
+            put("enabled", settings.canvasEnabled)
+            put("clientId", settings.spotifyClientId)
+            put("clientSecret", settings.spotifyClientSecret)
+            put("style", settings.canvasStyle)
+            put("intensity", remoteSpotify?.optDouble("intensity", 0.75) ?: 0.75)
+            put("showVisualizer", settings.canvasShowVisualizer)
+            put("preferSpotifyArt", settings.canvasPreferSpotifyArt)
+        }
+
+        val settingsObj = JSONObject().apply {
+            put("theme", settings.theme.name.lowercase(Locale.ROOT))
+            put("autoCheckUpdates", settings.autoCheckUpdates)
+            put("gdriveAutoSyncLog", settings.gdriveAutoSyncLog)
+            put("gdriveMaxCacheMb", settings.gdriveMaxCacheMb)
+            put("gemini", geminiObj)
+            put("spotifyCanvas", spotifyObj)
+            existingRemoteJson?.optJSONObject("settings")?.optJSONObject("lastfm")?.let {
+                put("lastfm", it)
+            }
+            put("homeLayout", homeObj)
+        }
+
+        val playlistsArr = JSONArray().apply {
+            playlists.forEach { pl ->
+                put(JSONObject().apply {
+                    put("name", pl.name)
+                    put("description", pl.description)
+                    put("createdAt", pl.createdAt)
+                    put("trackPaths", JSONArray().apply { pl.trackPaths.forEach { put(it) } })
+                    val covB64 = encodeSmallFileBase64(pl.coverPath)
+                    if (covB64 != null) put("coverPngBase64", covB64)
+                })
+            }
+        }
+
+        return JSONObject().apply {
+            put("app", "Symphotific")
+            put("developer", "fewergvg")
+            put("schemaVersion", 1)
+            put("updatedAt", updatedAt)
+            put("settings", settingsObj)
+            put("favorites", JSONArray().apply { favorites.forEach { put(it) } })
+            put("playlists", playlistsArr)
+            if (!customIconB64.isNullOrBlank()) {
+                put("customAppIconPngBase64", customIconB64)
+            }
+        }
+    }
+
+    private suspend fun findExistingFileByNames(
+        token: String,
+        folderId: String,
+        savedId: String?,
+        names: List<String>,
+    ): String? {
+        savedId?.takeIf { it.isNotBlank() }?.let { fid ->
+            val req = Request.Builder()
+                .url("$DRIVE_API_BASE/files/$fid?fields=id,trashed")
+                .header("Authorization", "Bearer $token")
+                .header("User-Agent", USER_AGENT)
+                .build()
+            runCatching {
+                http.newCall(req).execute().use { r ->
+                    if (r.isSuccessful) {
+                        val v = JSONObject(r.body?.string().orEmpty())
+                        if (!v.optBoolean("trashed", false)) return fid
+                    }
+                }
+            }
+        }
+        for (name in names) {
+            val inFolder = listQueryAllPages(token, "name = '$name' and '$folderId' in parents and trashed = false", 1)
+                .firstOrNull()?.optString("id")
+            if (!inFolder.isNullOrBlank()) return inFolder
+            val anywhere = listQueryAllPages(token, "name = '$name' and trashed = false", 1)
+                .firstOrNull()?.optString("id")
+            if (!anywhere.isNullOrBlank()) return anywhere
+        }
+        return null
+    }
+
+    private fun uploadDriveJsonFile(
+        token: String,
+        folderId: String,
+        existingFileId: String?,
+        fileName: String,
+        payloadJson: String,
+    ): String {
+        val boundary = "symphotific_android_json_boundary"
+        val isPatch = !existingFileId.isNullOrBlank()
+        val url = if (isPatch) {
+            "$DRIVE_UPLOAD_BASE/files/$existingFileId?uploadType=multipart"
+        } else {
+            "$DRIVE_UPLOAD_BASE/files?uploadType=multipart"
+        }
+        val metaJson = JSONObject().apply {
+            put("name", fileName)
+            if (!isPatch) put("parents", JSONArray().put(folderId))
+        }.toString()
+
+        val multipartPayload = buildString {
+            append("--$boundary\r\n")
+            append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+            append(metaJson)
+            append("\r\n--$boundary\r\n")
+            append("Content-Type: application/json\r\n\r\n")
+            append(payloadJson)
+            append("\r\n--$boundary--")
+        }
+
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .header("User-Agent", USER_AGENT)
+            .header("Content-Type", "multipart/related; boundary=$boundary")
+
+        val body = multipartPayload.toRequestBody("multipart/related; boundary=$boundary".toMediaType())
+        val req = if (isPatch) reqBuilder.patch(body).build() else reqBuilder.post(body).build()
+
+        http.newCall(req).execute().use { r ->
+            val respText = r.body?.string().orEmpty()
+            if (!r.isSuccessful) error(formatGoogleError(r.code, respText))
+            return JSONObject(respText).optString("id").takeIf { it.isNotBlank() }
+                ?: existingFileId.orEmpty()
+        }
+    }
+
     private suspend fun findOrCreateBackupFolder(token: String): String {
         val saved = settingsStore.loadGoogleTokens()
         saved.backupFolderId?.takeIf { it.isNotBlank() }?.let { fid ->
@@ -784,7 +1190,7 @@ class GoogleDriveSyncClient(
     }
 
     companion object {
-        private const val USER_AGENT = "Symphotific-Android/0.4.0"
+        private const val USER_AGENT = "Symphotific-Android/0.4.1"
         private const val GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
         private const val GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
         private const val DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
@@ -794,6 +1200,123 @@ class GoogleDriveSyncClient(
         private const val LEGACY_BACKUP_FOLDER_NAME = "ArchiveTune Backups"
         private const val BACKUP_FILE_NAME = "symphotific-listening-log-sync.json"
         private const val LEGACY_BACKUP_FILE_NAME = "archivetune-listening-log-backup.json"
+        private const val PROFILE_SYNC_FILE_NAME = "symphotific-profile-sync.json"
+        private const val MAX_SYNC_IMAGE_BYTES = 1_500_000
+
+        fun mergeRemoteProfileIntoSettings(
+            local: AppSettings,
+            localUpdatedAt: Long,
+            remoteJson: JSONObject,
+        ): Pair<AppSettings, Boolean> {
+            val remoteUpdatedAt = remoteJson.optLong("updatedAt", 0L)
+            val remoteNewer = localUpdatedAt == 0L || remoteUpdatedAt > localUpdatedAt
+            val rs = remoteJson.optJSONObject("settings") ?: return local to false
+
+            var next = local
+            var changed = false
+
+            rs.optJSONObject("gemini")?.let { rg ->
+                val rKey = rg.optString("apiKey", "").trim()
+                if (rKey.isNotEmpty() && (next.geminiApiKey.isBlank() || (remoteNewer && next.geminiApiKey != rKey))) {
+                    next = next.copy(geminiApiKey = rKey)
+                    changed = true
+                }
+                if (remoteNewer) {
+                    val enabled = rg.optBoolean("enabled", next.geminiEnabled)
+                    val model = rg.optString("model", next.geminiModel).ifBlank { next.geminiModel }
+                    val lang = rg.optString("targetLanguage", next.geminiTargetLanguage).ifBlank { next.geminiTargetLanguage }
+                    val rom = rg.optBoolean("showRomanization", next.showRomanization)
+                    val tr = rg.optBoolean("showTranslation", next.showTranslation)
+                    val autoGen = rg.optBoolean("autoGenerate", next.autoGenerateAiLyrics)
+                    next = next.copy(
+                        geminiEnabled = enabled,
+                        geminiModel = model,
+                        geminiTargetLanguage = lang,
+                        showRomanization = rom,
+                        showTranslation = tr,
+                        autoGenerateAiLyrics = autoGen,
+                    )
+                    changed = true
+                }
+            }
+
+            rs.optJSONObject("spotifyCanvas")?.let { rsc ->
+                val rId = rsc.optString("clientId", "").trim()
+                val rSec = rsc.optString("clientSecret", "").trim()
+                if (rId.isNotEmpty() && (next.spotifyClientId.isBlank() || (remoteNewer && next.spotifyClientId != rId))) {
+                    next = next.copy(spotifyClientId = rId)
+                    changed = true
+                }
+                if (rSec.isNotEmpty() && (next.spotifyClientSecret.isBlank() || (remoteNewer && next.spotifyClientSecret != rSec))) {
+                    next = next.copy(spotifyClientSecret = rSec)
+                    changed = true
+                }
+                if (remoteNewer) {
+                    next = next.copy(
+                        canvasEnabled = rsc.optBoolean("enabled", next.canvasEnabled),
+                        canvasStyle = rsc.optString("style", next.canvasStyle).ifBlank { next.canvasStyle },
+                        canvasShowVisualizer = rsc.optBoolean("showVisualizer", next.canvasShowVisualizer),
+                        canvasPreferSpotifyArt = rsc.optBoolean("preferSpotifyArt", next.canvasPreferSpotifyArt),
+                    )
+                    changed = true
+                }
+            }
+
+            if (remoteNewer) {
+                val rTheme = rs.optString("theme", "").trim().uppercase(Locale.ROOT)
+                val themeMode = runCatching { ThemeMode.valueOf(rTheme) }.getOrNull()
+                if (themeMode != null && themeMode != next.theme) {
+                    next = next.copy(theme = themeMode)
+                    changed = true
+                }
+                if (rs.has("autoCheckUpdates")) {
+                    next = next.copy(autoCheckUpdates = rs.optBoolean("autoCheckUpdates", next.autoCheckUpdates))
+                    changed = true
+                }
+                if (rs.has("gdriveAutoSyncLog")) {
+                    next = next.copy(gdriveAutoSyncLog = rs.optBoolean("gdriveAutoSyncLog", next.gdriveAutoSyncLog))
+                    changed = true
+                }
+                if (rs.has("gdriveMaxCacheMb")) {
+                    val mc = rs.optLong("gdriveMaxCacheMb", next.gdriveMaxCacheMb)
+                    if (mc >= 256L) {
+                        next = next.copy(gdriveMaxCacheMb = mc)
+                        changed = true
+                    }
+                }
+                rs.optJSONObject("homeLayout")?.let { rh ->
+                    val currentHome = SettingsStore.decodeHomeLayout(next.homeLayoutJson)
+                    val secArr = rh.optJSONArray("sections")
+                    val parsedSecs = ArrayList<HomeSectionConfig>()
+                    val seen = HashSet<String>()
+                    if (secArr != null) {
+                        for (i in 0 until secArr.length()) {
+                            val obj = secArr.optJSONObject(i) ?: continue
+                            val id = obj.optString("id", "").trim()
+                            // Map Linux section ids cleanly if needed while keeping unknown/known sections
+                            val normalizedId = if (id == "pinned_playlists") "playlists" else id
+                            if (normalizedId in setOf("hero", "playlists", "quick_picks", "recently_played", "favorites", "hires_tracks") &&
+                                seen.add(normalizedId)
+                            ) {
+                                parsedSecs += HomeSectionConfig(normalizedId, obj.optBoolean("visible", true))
+                            }
+                        }
+                    }
+                    for (def in HomeLayoutConfig.DEFAULT_SECTIONS) {
+                        if (seen.add(def.id)) parsedSecs += def
+                    }
+                    val updatedHome = currentHome.copy(
+                        sections = parsedSecs,
+                        customHeading = rh.optString("customHeading", currentHome.customHeading),
+                        showHeroStats = rh.optBoolean("showHeroStats", currentHome.showHeroStats),
+                    )
+                    next = next.copy(homeLayoutJson = SettingsStore.encodeHomeLayout(updatedHome))
+                    changed = true
+                }
+            }
+
+            return next to changed
+        }
 
         private val AUDIO_EXTS = setOf(
             "flac", "wav", "aiff", "aif", "alac", "m4a", "mp3", "ogg", "opus", "wv", "ape", "dsf", "dff"

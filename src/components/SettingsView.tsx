@@ -1102,9 +1102,9 @@ export function SettingsView({
 
         <div className="setting-row" style={{ marginTop: 12 }}>
           <div style={{ flex: 1 }}>
-            <div className="setting-title">Automatic Cross-Device Listening Log Sync</div>
+            <div className="setting-title">Automatic Cloud Profile &amp; Listening Log Sync</div>
             <div className="setting-desc">
-              Automatically pulls listening history from other devices on startup &amp; every 5 minutes, and pushes new plays ~20 seconds after playback to <code>Symphotific Backups/symphotific-listening-log-sync.json</code> in Google Drive (with cross-device deduplication).
+              Automatically syncs your API keys &amp; IDs (Gemini, Spotify, Last.fm), settings, Home screen layout, playlists &amp; custom covers, custom app icon (<code>symphotific-profile-sync.json</code>), and listening history (<code>symphotific-listening-log-sync.json</code>) to <code>Symphotific Backups/</code> in Google Drive so signing in on a new device restores everything.
             </div>
           </div>
           <button
@@ -1474,7 +1474,7 @@ export function SettingsView({
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Info size={18} color="var(--accent)" />
             <span>About &amp; Updates — Symphotific</span>
-            <span className="badge accent">v0.4.0</span>
+            <span className="badge accent">v0.4.1</span>
             {updateInfo && (
               <span className={`badge ${updateInfo.updateAvailable ? "hires" : "lossless"}`}>
                 {updateInfo.updateAvailable

@@ -7,6 +7,7 @@ import {
   EqualizerSettings,
   GDriveDownloadProgress,
   GDriveItem,
+  GDriveProfileSyncResult,
   GDriveRestoreResult,
   GDriveStatus,
   GDriveSyncResult,
@@ -281,6 +282,7 @@ export default function App() {
   const gdriveStatusRef = useRef(gdriveStatus);
   const syncingDriveRef = useRef(false);
   const syncDebounceTimerRef = useRef<number | null>(null);
+  const profileDebounceTimerRef = useRef<number | null>(null);
   tracksRef.current = tracks;
   queueRef.current = queue;
   queueIdxRef.current = queueIdx;
@@ -400,24 +402,43 @@ export default function App() {
       syncingDriveRef.current = true;
       setSyncingDriveLog(true);
       try {
-        const res = await invoke<GDriveSyncResult>("gdrive_sync_listening_log");
+        const [profileRes, logRes] = await Promise.all([
+          invoke<GDriveProfileSyncResult>("gdrive_sync_profile").catch(() => null),
+          invoke<GDriveSyncResult>("gdrive_sync_listening_log"),
+        ]);
+
+        if (profileRes && (profileRes.pulledSettings || profileRes.pulledPlaylists > 0 || profileRes.pulledIcon)) {
+          const [latestSettings, latestPlaylists] = await Promise.all([
+            invoke<AppSettings>("get_settings").catch(() => null),
+            invoke<Playlist[]>("get_playlists").catch(() => null),
+          ]);
+          if (latestSettings) setSettings(latestSettings);
+          if (latestPlaylists) setPlaylists(latestPlaylists);
+        }
+
         const nextStatus = await invoke<GDriveStatus>("gdrive_get_status").catch(() => null);
         if (nextStatus) setGdriveStatus(nextStatus);
-        if (res.pulled > 0 || tabRef.current === "log") {
+        if (logRes.pulled > 0 || tabRef.current === "log") {
           refreshListeningLog();
         }
         if (!opts?.silent) {
-          if (res.pulled > 0 || res.pushed > 0) {
+          const restoredBits: string[] = [];
+          if (profileRes?.pulledSettings) restoredBits.push("keys/settings");
+          if (profileRes && profileRes.pulledPlaylists > 0) {
+            restoredBits.push(`${profileRes.pulledPlaylists} playlist${profileRes.pulledPlaylists === 1 ? "" : "s"}`);
+          }
+          if (profileRes?.pulledIcon) restoredBits.push("app icon");
+          if (restoredBits.length > 0) {
+            showToast(`Restored ${restoredBits.join(", ")} & synced log (${logRes.total} plays)`);
+          } else if (logRes.pulled > 0 || logRes.pushed > 0 || profileRes?.pushed) {
             showToast(
-              `Synced with Google Drive (${res.pulled} pulled, ${res.pushed} pushed • ${res.total} total)`
+              `Synced profile & log with Google Drive (${logRes.pulled} pulled, ${logRes.pushed} pushed • ${logRes.total} total)`
             );
           } else {
-            showToast(`Listening log is up to date (${res.total} plays)`);
+            showToast(`Google Drive profile & log up to date (${logRes.total} plays)`);
           }
-        } else if (res.pulled > 0) {
-          showToast(
-            `Synced ${res.pulled} new play${res.pulled === 1 ? "" : "s"} from another device`
-          );
+        } else if (logRes.pulled > 0 || profileRes?.pulledSettings || (profileRes?.pulledPlaylists ?? 0) > 0) {
+          showToast("Synced settings, playlists & listening log from Google Drive");
         }
       } catch (e) {
         if (!opts?.silent) {
@@ -443,6 +464,19 @@ export default function App() {
       syncDriveLog({ silent: true });
     }, 20_000);
   }, [syncDriveLog]);
+
+  const scheduleAutoSyncProfile = useCallback(() => {
+    if (!gdriveStatusRef.current?.connected || !settingsRef.current.gdrive?.autoBackupLog) {
+      return;
+    }
+    if (profileDebounceTimerRef.current !== null) {
+      window.clearTimeout(profileDebounceTimerRef.current);
+    }
+    profileDebounceTimerRef.current = window.setTimeout(() => {
+      profileDebounceTimerRef.current = null;
+      invoke<GDriveProfileSyncResult>("gdrive_sync_profile").catch(() => {});
+    }, 3500);
+  }, []);
 
   const playTrackNow = useCallback(
     async (track: Track, q: Track[], idx: number) => {
@@ -1064,6 +1098,7 @@ export default function App() {
           loved: nextFav,
         }).catch(() => {});
       }
+      scheduleAutoSyncProfile();
     } catch (e) {
       showToast(`Error: ${e}`);
     }
@@ -1072,7 +1107,9 @@ export default function App() {
   const handleUpdateSettings = async (next: AppSettings) => {
     setSettings(next);
     try {
-      await invoke("save_settings", { settings: next });
+      const saved = await invoke<AppSettings>("save_settings", { settings: next });
+      setSettings(saved);
+      scheduleAutoSyncProfile();
     } catch (e) {
       showToast(`Could not save settings: ${e}`);
     }
@@ -1106,6 +1143,7 @@ export default function App() {
       const updated = await invoke<Playlist[]>("get_playlists");
       setPlaylists(updated);
       showToast(`Created playlist "${name}"`);
+      scheduleAutoSyncProfile();
     } catch (e) {
       showToast(`Error: ${e}`);
     }
@@ -1115,17 +1153,20 @@ export default function App() {
     await invoke("delete_playlist", { id });
     setPlaylists(await invoke<Playlist[]>("get_playlists"));
     showToast("Playlist deleted");
+    scheduleAutoSyncProfile();
   };
 
   const handleAddTracksToPlaylist = async (playlistId: number, paths: string[]) => {
     await invoke("add_tracks_to_playlist", { playlistId, paths });
     setPlaylists(await invoke<Playlist[]>("get_playlists"));
     showToast("Added to playlist");
+    scheduleAutoSyncProfile();
   };
 
   const handleRemoveFromPlaylist = async (playlistId: number, path: string) => {
     await invoke("remove_track_from_playlist", { playlistId, path });
     setPlaylists(await invoke<Playlist[]>("get_playlists"));
+    scheduleAutoSyncProfile();
   };
 
   const handleRenamePlaylist = async (id: number, name: string) => {
@@ -1133,6 +1174,7 @@ export default function App() {
       await invoke("rename_playlist", { id, name });
       setPlaylists(await invoke<Playlist[]>("get_playlists"));
       showToast(`Renamed playlist to "${name}"`);
+      scheduleAutoSyncProfile();
     } catch (e) {
       showToast(`Failed renaming playlist: ${e}`);
     }
@@ -1144,6 +1186,7 @@ export default function App() {
       if (picked) {
         setPlaylists(await invoke<Playlist[]>("get_playlists"));
         showToast("Playlist cover updated");
+        scheduleAutoSyncProfile();
       }
     } catch (e) {
       showToast(`Failed setting playlist cover: ${e}`);
@@ -1155,6 +1198,7 @@ export default function App() {
       await invoke("reset_playlist_cover", { playlistId });
       setPlaylists(await invoke<Playlist[]>("get_playlists"));
       showToast("Reset playlist cover to default");
+      scheduleAutoSyncProfile();
     } catch (e) {
       showToast(`Failed resetting playlist cover: ${e}`);
     }
@@ -1375,6 +1419,9 @@ export default function App() {
       if (syncDebounceTimerRef.current !== null) {
         window.clearTimeout(syncDebounceTimerRef.current);
       }
+      if (profileDebounceTimerRef.current !== null) {
+        window.clearTimeout(profileDebounceTimerRef.current);
+      }
     };
   }, []);
 
@@ -1415,6 +1462,7 @@ export default function App() {
       }
       await invoke("add_tracks_to_playlist", { playlistId, paths: uris });
       setPlaylists(await invoke<Playlist[]>("get_playlists"));
+      scheduleAutoSyncProfile();
       showToast(
         `Added ${uris.length} Google Drive track${uris.length === 1 ? "" : "s"} to "${playlistName}"`
       );
@@ -1451,6 +1499,7 @@ export default function App() {
         paths: queue.map((t) => t.path),
       });
       setPlaylists(await invoke<Playlist[]>("get_playlists"));
+      scheduleAutoSyncProfile();
       showToast(`Saved queue as "${name}"`);
     } catch (e) {
       showToast(`Error: ${e}`);
@@ -1906,6 +1955,7 @@ export default function App() {
                 if (nextIcon) {
                   setSettings((s) => ({ ...s, customAppIcon: nextIcon }));
                   showToast("Custom app icon updated");
+                  scheduleAutoSyncProfile();
                 }
               } catch (e) {
                 showToast(`Failed updating app icon: ${e}`);
@@ -1916,6 +1966,7 @@ export default function App() {
                 await invoke("reset_custom_app_icon");
                 setSettings((s) => ({ ...s, customAppIcon: null }));
                 showToast("Restored default Symphotific icon");
+                scheduleAutoSyncProfile();
               } catch (e) {
                 showToast(`Failed resetting app icon: ${e}`);
               }

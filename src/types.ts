@@ -227,6 +227,8 @@ export interface GoogleDriveSettings {
   userName: string | null;
   backupFolderId: string | null;
   backupFileId: string | null;
+  profileFileId?: string | null;
+  profileUpdatedAt?: number;
   lastBackupAt: number | null;
   lastBackupCount: number | null;
   autoBackupLog: boolean;
@@ -277,6 +279,15 @@ export interface GDriveSyncResult {
   pulled: number;
   pushed: number;
   total: number;
+  syncedAt: number;
+  fileName: string;
+}
+
+export interface GDriveProfileSyncResult {
+  pulledSettings: boolean;
+  pulledPlaylists: number;
+  pulledIcon: boolean;
+  pushed: boolean;
   syncedAt: number;
   fileName: string;
 }
