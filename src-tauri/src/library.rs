@@ -75,6 +75,94 @@ pub fn gdrive_audio_cache_dir() -> PathBuf {
         .join("gdrive_audio")
 }
 
+fn user_hicolor_app_icon_path() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("icons/hicolor/512x512/apps/archivetune.png")
+}
+
+pub(crate) fn save_custom_app_icon_to_dir(
+    source_path: &Path,
+    target_dir: &Path,
+    dest_file_name: &str,
+) -> Result<PathBuf, String> {
+    let img = image::open(source_path)
+        .map_err(|e| format!("Could not decode image file: {}", e))?;
+    let w = img.width();
+    let h = img.height();
+    let side = w.min(h).max(1);
+    let x = (w.saturating_sub(side)) / 2;
+    let y = (h.saturating_sub(side)) / 2;
+    let squared = img.crop_imm(x, y, side, side).resize_exact(
+        512,
+        512,
+        image::imageops::FilterType::Lanczos3,
+    );
+
+    fs::create_dir_all(target_dir).map_err(|e| e.to_string())?;
+    if let Ok(rd) = fs::read_dir(target_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("custom-app-icon") && name.ends_with(".png") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    let out_path = target_dir.join(dest_file_name);
+    squared
+        .save_with_format(&out_path, image::ImageFormat::Png)
+        .map_err(|e| format!("Failed saving custom app icon: {}", e))?;
+    Ok(out_path)
+}
+
+pub fn save_custom_app_icon_from_file(source_path: &Path) -> Result<PathBuf, String> {
+    let dir = data_dir();
+    let file_name = format!("custom-app-icon-{}.png", unix_now());
+    let saved = save_custom_app_icon_to_dir(source_path, &dir, &file_name)?;
+
+    // Also mirror to ~/.local/share/icons/hicolor/512x512/apps/archivetune.png for desktop launchers
+    let user_icon = user_hicolor_app_icon_path();
+    if let Some(parent) = user_icon.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if fs::copy(&saved, &user_icon).is_ok() {
+        if let Some(icon_root) = dirs::data_local_dir().map(|d| d.join("icons/hicolor")) {
+            let _ = std::process::Command::new("gtk-update-icon-cache")
+                .args(["-f", "-t"])
+                .arg(&icon_root)
+                .output();
+        }
+    }
+
+    Ok(saved)
+}
+
+pub fn remove_custom_app_icon() -> Result<(), String> {
+    let dir = data_dir();
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("custom-app-icon") && name.ends_with(".png") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    let user_icon = user_hicolor_app_icon_path();
+    if user_icon.exists() {
+        let _ = fs::remove_file(&user_icon);
+    }
+    Ok(())
+}
+
+pub fn load_rgba_icon(path: &Path) -> Result<(Vec<u8>, u32, u32), String> {
+    let rgba = image::open(path)
+        .map_err(|e| format!("Failed opening icon image: {}", e))?
+        .to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Ok((rgba.into_raw(), w, h))
+}
+
 pub fn db_path() -> PathBuf {
     data_dir().join("library.db")
 }
@@ -1947,5 +2035,23 @@ mod tests {
         let (a2, s2, t2) =
             merge_listening_log_entries_in_conn(&mut conn, &[dev_b_dup, dev_b_new]).unwrap();
         assert_eq!((a2, s2, t2), (1, 1, 2));
+    }
+
+    #[test]
+    fn crops_and_resizes_custom_app_icon_to_square_512() {
+        let tmp = std::env::temp_dir().join(format!("symphotific_icon_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let src = tmp.join("rect.png");
+        let rect = image::RgbaImage::from_pixel(240, 120, image::Rgba([80, 140, 255, 255]));
+        rect.save(&src).unwrap();
+
+        let out_dir = tmp.join("out");
+        let saved = save_custom_app_icon_to_dir(&src, &out_dir, "custom-app-icon-test.png").unwrap();
+        let decoded = image::open(&saved).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (512, 512));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

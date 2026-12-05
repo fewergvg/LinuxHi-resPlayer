@@ -1,8 +1,8 @@
 # Maintainer: fewergvg
 # Build safely with: BUILDDIR=/tmp/archivetune-makepkg makepkg -f
 pkgname=archivetune-linux
-pkgver=0.3.0
-pkgrel=2
+pkgver=0.3.1
+pkgrel=1
 pkgdesc="Symphotific — Bit-perfect Hi-Res music player with synced lyrics, DAC engine & Google sync by fewergvg"
 arch=('x86_64')
 url="https://github.com/fewergvg/Symphotific"

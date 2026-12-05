@@ -6,13 +6,14 @@ mod library;
 mod lyrics;
 mod models;
 mod mpris;
+mod updater;
 
 use audio::AudioEngine;
 use models::{
     AppSettings, AudioDevice, EqualizerSettings, GDriveBackupResult, GDriveCredentials, GDriveItem,
     GDriveRestoreResult, GDriveStatus, GDriveSyncResult, LastFmAuthToken, LastFmStatus,
     ListeningLogEntry, LyricsPayload, PipeWireStatus, PlaybackState, Playlist, Track,
-    TrackTechnicalInfo,
+    TrackTechnicalInfo, UpdateInfo,
 };
 use mpris::MprisHandle;
 use std::process::Command;
@@ -84,6 +85,93 @@ async fn pick_music_folder() -> Result<Option<String>, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn apply_window_icon(app: &AppHandle, path: &std::path::Path) -> Result<(), String> {
+    let (rgba, w, h) = library::load_rgba_icon(path)?;
+    if let Some(win) = app.get_webview_window("main") {
+        win.set_icon(tauri::image::Image::new_owned(rgba, w, h))
+            .map_err(|e| format!("Failed updating window icon: {}", e))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn pick_and_set_custom_app_icon(app: AppHandle) -> Result<Option<String>, String> {
+    let picked = tokio::task::spawn_blocking(|| {
+        if let Ok(out) = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Select Custom App Icon",
+                "--file-filter=Images | *.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Ok(Some(s));
+                }
+            } else {
+                return Ok(None);
+            }
+        }
+
+        if let Ok(out) = Command::new("kdialog")
+            .args(["--getopenfilename", ".", "*.png *.jpg *.jpeg *.webp|Image Files"])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Ok(Some(s));
+                }
+            } else {
+                return Ok(None);
+            }
+        }
+
+        Err("Neither zenity nor kdialog is installed.".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let Some(source_str) = picked else {
+        return Ok(None);
+    };
+    let source_path = std::path::PathBuf::from(source_str);
+    let saved_path = tokio::task::spawn_blocking(move || {
+        library::save_custom_app_icon_from_file(&source_path)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let _ = apply_window_icon(&app, &saved_path);
+    let saved_str = saved_path.to_string_lossy().to_string();
+    let mut settings = library::load_app_settings();
+    settings.custom_app_icon = Some(saved_str.clone());
+    library::save_app_settings(&settings)?;
+    Ok(Some(saved_str))
+}
+
+#[tauri::command]
+async fn reset_custom_app_icon(app: AppHandle) -> Result<(), String> {
+    tokio::task::spawn_blocking(library::remove_custom_app_icon)
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let mut settings = library::load_app_settings();
+    settings.custom_app_icon = None;
+    library::save_app_settings(&settings)?;
+
+    if let Ok(default_img) = image::load_from_memory(include_bytes!("../icons/icon.png")) {
+        let rgba = default_img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_icon(tauri::image::Image::new_owned(rgba.into_raw(), w, h));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -654,6 +742,29 @@ fn gdrive_clear_cache() -> Result<GDriveStatus, String> {
     gdrive::clear_cache()
 }
 
+// ---------- App Updates ----------
+
+#[tauri::command]
+async fn check_for_updates() -> Result<UpdateInfo, String> {
+    updater::check_for_updates().await
+}
+
+#[tauri::command]
+async fn install_app_update(
+    download_url: Option<String>,
+    file_name: Option<String>,
+    release_url: String,
+    app: AppHandle,
+) -> Result<String, String> {
+    updater::download_and_install_update(
+        download_url.as_deref(),
+        file_name.as_deref(),
+        &release_url,
+        &app,
+    )
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let settings = library::load_app_settings();
@@ -676,6 +787,7 @@ pub fn run() {
     let audio_for_exit = audio.clone();
     let mpris_for_exit = mpris.clone();
 
+    let custom_icon_on_boot = settings.custom_app_icon.clone();
     let app = tauri::Builder::default()
         .manage(AppState {
             audio: audio.clone(),
@@ -683,6 +795,12 @@ pub fn run() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
+            if let Some(icon_path) = custom_icon_on_boot.as_deref() {
+                let p = std::path::Path::new(icon_path);
+                if p.is_file() {
+                    let _ = apply_window_icon(&handle, p);
+                }
+            }
             audio_for_setup.spawn_observer(handle.clone());
             mpris_for_setup.start(audio_for_setup, handle);
             Ok(())
@@ -691,6 +809,8 @@ pub fn run() {
             get_settings,
             save_settings,
             pick_music_folder,
+            pick_and_set_custom_app_icon,
+            reset_custom_app_icon,
             get_library,
             scan_library,
             get_track_technical_info,
@@ -750,6 +870,8 @@ pub fn run() {
             gdrive_restore_listening_log,
             gdrive_sync_listening_log,
             gdrive_clear_cache,
+            check_for_updates,
+            install_app_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Symphotific");

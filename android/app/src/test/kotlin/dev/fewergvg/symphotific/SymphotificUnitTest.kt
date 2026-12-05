@@ -1,0 +1,173 @@
+package dev.fewergvg.symphotific
+
+import dev.fewergvg.symphotific.cloud.AppUpdateChecker
+import dev.fewergvg.symphotific.cloud.GoogleDriveSyncClient
+import dev.fewergvg.symphotific.data.AppIconManager
+import dev.fewergvg.symphotific.data.SymphotificDatabase
+import dev.fewergvg.symphotific.lyrics.GeminiLyricsClient
+import dev.fewergvg.symphotific.lyrics.LyricsRepository
+import dev.fewergvg.symphotific.model.ListeningLogEntry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SymphotificUnitTest {
+    @Test
+    fun parses_standard_lrc_timestamps() {
+        val raw = """
+            [00:12.34]First lyric line
+            [00:18.50]Second lyric line
+            [01:02.125]Third lyric line
+        """.trimIndent()
+        val data = LyricsRepository.parseLrc("/music/test.flac", raw, "Test")
+        assertTrue(data.synced)
+        assertEquals(3, data.lines.size)
+        assertEquals(12_340L, data.lines[0].startMs)
+        assertEquals(18_500L, data.lines[0].endMs)
+        assertEquals("First lyric line", data.lines[0].text)
+        assertEquals(62_125L, data.lines[2].startMs)
+    }
+
+    @Test
+    fun deduplicates_cross_device_listening_log_entries() {
+        val linuxEntry = ListeningLogEntry(
+            id = 1L,
+            trackPath = "/home/fewergvg/Music/Modal Soul/01.flac",
+            title = "Feather",
+            artist = "Nujabes",
+            album = "Modal Soul",
+            durationMs = 175_000L,
+            sampleRate = 96_000,
+            bitDepth = 24,
+            format = "FLAC",
+            playedAt = 1_700_005_000L,
+        )
+        val incomingFromAndroid = listOf(
+            // Same play recorded on Linux/other path & lowercase casing
+            linuxEntry.copy(
+                id = 99L,
+                trackPath = "/storage/emulated/0/Music/01.flac",
+                title = " feather ",
+                artist = "NUJABES",
+            ),
+            // New play from Android
+            linuxEntry.copy(
+                id = 100L,
+                trackPath = "gdrive://abc/02 Luv(sic).flac",
+                title = "Luv(sic)",
+                playedAt = 1_700_006_000L,
+            ),
+        )
+        val (added, skipped) = SymphotificDatabase.deduplicateCrossDevice(
+            existing = listOf(linuxEntry),
+            incoming = incomingFromAndroid,
+        )
+        assertEquals(1, added.size)
+        assertEquals(1, skipped)
+        assertEquals("Luv(sic)", added[0].title)
+    }
+
+    @Test
+    fun exports_symphotific_csv_json_markdown_and_m3u8() {
+        val sample = listOf(
+            ListeningLogEntry(
+                id = 1L,
+                trackPath = "/music/song.flac",
+                title = "Song, \"One\"",
+                artist = "Artist A",
+                album = "Album X",
+                durationMs = 210_000L,
+                sampleRate = 96_000,
+                bitDepth = 24,
+                format = "FLAC",
+                audioDevice = "USB DAC",
+                bitPerfect = true,
+                playedAt = 1_700_000_000L,
+            )
+        )
+        val csv = SymphotificDatabase.exportListeningLog(sample, "csv")
+        assertTrue(csv.contains("\"Song, \"\"One\"\"\""))
+
+        val json = SymphotificDatabase.exportListeningLog(sample, "json")
+        assertTrue(json.contains("\"app\": \"Symphotific\""))
+        assertTrue(json.contains("\"developer\": \"fewergvg\""))
+        val reparsed = SymphotificDatabase.parseListeningLogJson(json)
+        assertEquals(1, reparsed.size)
+        assertEquals("Song, \"One\"", reparsed[0].title)
+
+        val md = SymphotificDatabase.exportListeningLog(sample, "md")
+        assertTrue(md.contains("# Symphotific Listening Log"))
+        assertTrue(md.contains("96.0kHz/24bit"))
+
+        val m3u = SymphotificDatabase.exportListeningLog(sample, "m3u8")
+        assertTrue(m3u.startsWith("#EXTM3U"))
+        assertTrue(m3u.contains("/music/song.flac"))
+    }
+
+    @Test
+    fun parses_gdrive_credentials_json_and_uris() {
+        val raw = """
+            {"installed":{"client_id":"123-abc.apps.googleusercontent.com","client_secret":"sec-456"}}
+        """.trimIndent()
+        val creds = GoogleDriveSyncClient.parseCredentialsJson(raw)
+        assertEquals("123-abc.apps.googleusercontent.com", creds.clientId)
+        assertEquals("sec-456", creds.clientSecret)
+
+        assertTrue(GoogleDriveSyncClient.isSupportedAudioDriveItem("01 Track.flac", "application/octet-stream"))
+        assertFalse(GoogleDriveSyncClient.isSupportedAudioDriveItem("notes.txt", "text/plain"))
+
+        val track = SymphotificDatabase.gdriveUriToTrack("gdrive://xyz99/02 Moonlight.flac")
+        assertNotNull(track)
+        assertEquals("02 Moonlight", track?.title)
+        assertEquals("FLAC", track?.format)
+        assertTrue(track?.isDriveTrack == true)
+
+        assertTrue(GoogleDriveSyncClient.isCallbackPath("GET /callback?code=4/abc&state=123 HTTP/1.1"))
+        assertFalse(GoogleDriveSyncClient.isCallbackPath("GET /favicon.ico HTTP/1.1"))
+        val (code, state) = GoogleDriveSyncClient.parseCallbackLine("GET /callback?state=xyz&code=4%2Fabc HTTP/1.1")
+        assertEquals("4/abc", code)
+        assertEquals("xyz", state)
+    }
+
+    @Test
+    fun builds_gemini_low_demand_fallback_chain() {
+        val chain = GeminiLyricsClient.buildFallbackChain("gemini-4-neon")
+        assertEquals("gemini-4-neon", chain.first())
+        assertTrue(chain.contains("gemini-3.5-flash-lite"))
+        assertTrue(chain.contains("gemma-4-26b-a4b-it"))
+    }
+
+    @Test
+    fun computes_center_square_crop_for_custom_icon() {
+        val landscape = AppIconManager.computeCenterSquareCrop(1200, 800)
+        assertEquals(listOf(200, 0, 800), landscape.toList())
+
+        val portrait = AppIconManager.computeCenterSquareCrop(600, 1000)
+        assertEquals(listOf(0, 200, 600), portrait.toList())
+    }
+
+    @Test
+    fun compares_semver_and_parses_release_update_info() {
+        assertTrue(AppUpdateChecker.isNewerVersion("v0.3.2", "0.3.1"))
+        assertFalse(AppUpdateChecker.isNewerVersion("0.3.1", "0.3.1"))
+        val json = """
+            {
+              "tag_name": "v0.4.0",
+              "name": "Symphotific v0.4.0",
+              "body": "Notes",
+              "html_url": "https://github.com/fewergvg/Symphotific/releases/tag/v0.4.0",
+              "assets": [
+                {"name": "archivetune-linux-0.4.0-1-x86_64.pkg.tar.zst", "browser_download_url": "https://example.com/pkg", "size": 100},
+                {"name": "Symphotific-0.4.0-android.apk", "browser_download_url": "https://example.com/app.apk", "size": 200}
+              ]
+            }
+        """.trimIndent()
+        val info = AppUpdateChecker.parseReleaseJson(json, "0.3.1")
+        assertTrue(info.updateAvailable)
+        assertEquals("0.4.0", info.latestVersion)
+        assertEquals("Symphotific-0.4.0-android.apk", info.assetName)
+        assertEquals("https://example.com/app.apk", info.assetDownloadUrl)
+    }
+}

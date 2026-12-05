@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import {
   AppSettings,
   GDriveStatus,
@@ -7,8 +7,12 @@ import {
   LastFmStatus,
   ScanProgress,
   ThemeMode,
+  UpdateDownloadProgress,
+  UpdateInfo,
 } from "../types";
+import { formatFileSize } from "../utils";
 import {
+  ArrowDownToLine,
   CheckCircle2,
   Cloud,
   ExternalLink,
@@ -17,6 +21,7 @@ import {
   FolderOpen,
   FolderPlus,
   FolderSync,
+  ImagePlus,
   Info,
   Keyboard,
   Languages,
@@ -25,11 +30,11 @@ import {
   Palette,
   Radio,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Sun,
   Trash2,
   Type,
-  User,
 } from "lucide-react";
 
 interface Props {
@@ -39,12 +44,20 @@ interface Props {
   scanProgress: ScanProgress | null;
   gdriveStatus: GDriveStatus | null;
   syncingDrive: boolean;
+  updateInfo: UpdateInfo | null;
+  checkingUpdates: boolean;
+  installingUpdate: boolean;
+  updateProgress: UpdateDownloadProgress | null;
+  onCheckForUpdates: () => Promise<void>;
+  onInstallUpdate: () => Promise<void>;
   onSyncDriveLog: () => Promise<void>;
   onGoogleSignedIn: (st: GDriveStatus) => Promise<void>;
   onGoogleSignOut: () => Promise<void>;
   onOpenDrive: () => void;
   onUpdateSettings: (next: AppSettings) => void;
   onRefreshSettings: () => Promise<void>;
+  onUploadAppIcon: () => Promise<void>;
+  onResetAppIcon: () => Promise<void>;
   onScanDirs: (dirs: string[]) => void;
 }
 
@@ -55,12 +68,20 @@ export function SettingsView({
   scanProgress,
   gdriveStatus,
   syncingDrive,
+  updateInfo,
+  checkingUpdates,
+  installingUpdate,
+  updateProgress,
+  onCheckForUpdates,
+  onInstallUpdate,
   onSyncDriveLog,
   onGoogleSignedIn,
   onGoogleSignOut,
   onOpenDrive,
   onUpdateSettings,
   onRefreshSettings,
+  onUploadAppIcon,
+  onResetAppIcon,
   onScanDirs,
 }: Props) {
   const [newDir, setNewDir] = useState("");
@@ -424,6 +445,52 @@ export function SettingsView({
           >
             <span className="m3-switch-thumb" />
           </button>
+        </div>
+
+        <div className="divider" style={{ margin: "16px 0" }} />
+
+        <div className="setting-row">
+          <div style={{ display: "flex", alignItems: "center", gap: 14, flex: 1 }}>
+            <div
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 14,
+                overflow: "hidden",
+                flexShrink: 0,
+                background: "var(--accent-container, rgba(124,134,255,0.16))",
+                display: "grid",
+                placeItems: "center",
+                color: "var(--accent)",
+                border: "1px solid var(--border)",
+              }}
+            >
+              <img
+                src={settings.customAppIcon ? convertFileSrc(settings.customAppIcon) : "/app-icon.png"}
+                alt="Custom App Icon"
+                style={{ width: "100%", height: "100%", objectFit: "cover" }}
+              />
+            </div>
+            <div>
+              <div className="setting-title">Custom App Icon</div>
+              <div className="setting-desc">
+                Upload your own PNG/JPG/WebP image to replace the window, sidebar badge, and desktop launcher icon.
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <button className="pill-btn sm primary" onClick={() => onUploadAppIcon()}>
+              <ImagePlus size={14} />
+              Upload App Icon
+            </button>
+            {settings.customAppIcon && (
+              <button className="pill-btn sm" onClick={() => onResetAppIcon()}>
+                <RotateCcw size={14} />
+                Reset
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1160,39 +1227,137 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* About Symphotific */}
+      {/* Updates & About Symphotific */}
       <div className="card">
         <div className="card-heading" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Info size={18} color="var(--accent)" />
-            <span>About Symphotific</span>
-            <span className="badge accent">v0.3.0</span>
+            <span>About &amp; Updates — Symphotific</span>
+            <span className="badge accent">v0.3.1</span>
+            {updateInfo && (
+              <span className={`badge ${updateInfo.updateAvailable ? "hires" : "lossless"}`}>
+                {updateInfo.updateAvailable
+                  ? `Update available: v${updateInfo.latestVersion}`
+                  : "Up to date"}
+              </span>
+            )}
           </div>
-          <a
-            href="https://github.com/fewergvg/Symphotific"
-            target="_blank"
-            rel="noreferrer"
-            className="pill-btn sm"
-            style={{ textDecoration: "none" }}
-          >
-            <ExternalLink size={13} />
-            GitHub
-          </a>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <button
+              className="pill-btn sm"
+              disabled={checkingUpdates || installingUpdate}
+              onClick={() => onCheckForUpdates()}
+            >
+              <RefreshCw size={13} className={checkingUpdates ? "spin" : ""} />
+              {checkingUpdates ? "Checking..." : "Check for Updates"}
+            </button>
+            {updateInfo?.updateAvailable && (
+              <button
+                className="pill-btn sm primary"
+                disabled={installingUpdate}
+                onClick={() => onInstallUpdate()}
+              >
+                <ArrowDownToLine size={13} />
+                {installingUpdate ? "Updating..." : `Update to v${updateInfo.latestVersion}`}
+              </button>
+            )}
+            <a
+              href="https://github.com/fewergvg/Symphotific"
+              target="_blank"
+              rel="noreferrer"
+              className="pill-btn sm"
+              style={{ textDecoration: "none" }}
+            >
+              <ExternalLink size={13} />
+              GitHub
+            </a>
+          </div>
         </div>
-        <div className="setting-row" style={{ marginTop: 10 }}>
+
+        <div className="setting-row" style={{ marginTop: 12 }}>
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">Automatically Check for Updates on Startup</div>
+            <div className="setting-desc">
+              Checks GitHub Releases (<code>fewergvg/Symphotific</code>) for new Arch Linux versions when launching.
+            </div>
+          </div>
+          <button
+            className={`m3-switch ${settings.autoCheckUpdates ? "on" : ""}`}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                autoCheckUpdates: !(settings.autoCheckUpdates ?? true),
+              })
+            }
+          >
+            <span className="m3-switch-thumb" />
+          </button>
+        </div>
+
+        {updateInfo?.updateAvailable && (
+          <>
+            <div className="divider" />
+            <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+              <div className="setting-title" style={{ fontSize: 13.5 }}>
+                {updateInfo.releaseName}
+              </div>
+              {updateInfo.releaseNotes && (
+                <div className="track-sub" style={{ whiteSpace: "pre-line", lineHeight: 1.45 }}>
+                  {updateInfo.releaseNotes.slice(0, 320)}
+                  {updateInfo.releaseNotes.length > 320 ? "..." : ""}
+                </div>
+              )}
+              {updateProgress && (
+                <div style={{ marginTop: 6 }}>
+                  <div className="track-sub" style={{ marginBottom: 4 }}>
+                    Downloading {updateProgress.fileName}:{" "}
+                    {formatFileSize(updateProgress.downloadedBytes)}
+                    {updateProgress.totalBytes > 0
+                      ? ` / ${formatFileSize(updateProgress.totalBytes)}`
+                      : ""}
+                  </div>
+                  <div className="scan-progress-track">
+                    <div
+                      className="scan-progress-fill"
+                      style={{
+                        width: `${
+                          updateProgress.totalBytes > 0
+                            ? Math.min(
+                                100,
+                                (updateProgress.downloadedBytes / updateProgress.totalBytes) * 100
+                              )
+                            : 40
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        <div className="divider" style={{ margin: "12px 0" }} />
+
+        <div className="setting-row">
           <div style={{ display: "flex", alignItems: "center", gap: 12, flex: 1 }}>
             <div
               style={{
                 width: 40,
                 height: 40,
                 borderRadius: 12,
+                overflow: "hidden",
                 background: "var(--accent-container, rgba(124,134,255,0.16))",
                 display: "grid",
                 placeItems: "center",
                 color: "var(--accent)",
               }}
             >
-              <User size={18} />
+              <img
+                src={settings.customAppIcon ? convertFileSrc(settings.customAppIcon) : "/app-icon.png"}
+                alt="Symphotific"
+                style={{ width: "100%", height: "100%", objectFit: "cover" }}
+              />
             </div>
             <div>
               <div className="setting-title">Developer: fewergvg</div>

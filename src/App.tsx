@@ -20,8 +20,10 @@ import {
   RepeatMode,
   ScanProgress,
   Track,
+  UpdateDownloadProgress,
+  UpdateInfo,
 } from "./types";
-import { applyMaterialYouPalette, formatAudioSpec } from "./utils";
+import { applyMaterialYouPalette, formatAudioSpec, formatFileSize } from "./utils";
 import { HomeView } from "./components/HomeView";
 import { LibraryView } from "./components/LibraryView";
 import { NowPlayingView } from "./components/NowPlayingView";
@@ -49,7 +51,6 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
-  Sparkles,
   Sun,
 } from "lucide-react";
 
@@ -149,6 +150,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     autoBackupLog: true,
     maxCacheMb: 2048,
   },
+  customAppIcon: null,
+  autoCheckUpdates: true,
 };
 
 function driveItemToVirtualTrack(item: GDriveItem): Track {
@@ -225,6 +228,12 @@ export default function App() {
   const [inspectTrack, setInspectTrack] = useState<Track | null>(null);
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   const currentTrack = queueIdx >= 0 && queueIdx < queue.length ? queue[queueIdx] : null;
 
@@ -564,6 +573,15 @@ export default function App() {
         syncDriveLog({ silent: true, forceConnected: true });
       }
 
+      if (loadedSettings.autoCheckUpdates !== false) {
+        invoke<UpdateInfo>("check_for_updates")
+          .then((info) => {
+            if (!active) return;
+            setUpdateInfo(info);
+          })
+          .catch(() => {});
+      }
+
       if (cachedTracks.length > 0) {
         setTracks(cachedTracks);
       } else if (loadedSettings.musicDirs.length > 0) {
@@ -654,6 +672,9 @@ export default function App() {
       const u10 = await listen<GDriveDownloadProgress>("gdrive-download-progress", (e) => {
         setGdriveProgress(e.payload);
       });
+      const u11 = await listen<UpdateDownloadProgress>("update-download-progress", (e) => {
+        setUpdateProgress(e.payload);
+      });
 
       if (disposed) {
         u1();
@@ -666,8 +687,9 @@ export default function App() {
         u8();
         u9();
         u10();
+        u11();
       } else {
-        unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10);
+        unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11);
       }
     })();
 
@@ -1147,6 +1169,50 @@ export default function App() {
     }
   }, [showToast]);
 
+  const handleCheckForUpdates = useCallback(
+    async (silent = false) => {
+      setCheckingUpdates(true);
+      try {
+        const info = await invoke<UpdateInfo>("check_for_updates");
+        setUpdateInfo(info);
+        if (info.updateAvailable) {
+          setUpdateBannerDismissed(false);
+          if (!silent) {
+            showToast(`Update available: Symphotific v${info.latestVersion}`);
+          }
+        } else if (!silent) {
+          showToast(`Symphotific v${info.currentVersion} is up to date`);
+        }
+      } catch (e) {
+        if (!silent) {
+          showToast(`Update check failed: ${e}`);
+        }
+      } finally {
+        setCheckingUpdates(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!updateInfo) return;
+    setInstallingUpdate(true);
+    setUpdateProgress(null);
+    try {
+      const msg = await invoke<string>("install_app_update", {
+        downloadUrl: updateInfo.assetDownloadUrl,
+        fileName: updateInfo.assetName,
+        releaseUrl: updateInfo.releaseUrl,
+      });
+      showToast(msg);
+    } catch (e) {
+      showToast(`Update failed: ${e}`);
+    } finally {
+      setInstallingUpdate(false);
+      setUpdateProgress(null);
+    }
+  }, [updateInfo, showToast]);
+
   const handleRestoreFromDrive = async () => {
     try {
       const res = await invoke<GDriveRestoreResult>("gdrive_restore_listening_log");
@@ -1281,7 +1347,10 @@ export default function App() {
           title="Symphotific — by fewergvg"
           onClick={() => setTab("home")}
         >
-          <Sparkles size={20} />
+          <img
+            src={settings.customAppIcon ? convertFileSrc(settings.customAppIcon) : "/app-icon.png"}
+            alt="Symphotific"
+          />
         </button>
 
         <button
@@ -1367,9 +1436,28 @@ export default function App() {
         <button
           className={`rail-btn ${tab === "settings" ? "active" : ""}`}
           onClick={() => setTab("settings")}
+          title={
+            updateInfo?.updateAvailable
+              ? `Settings — Update v${updateInfo.latestVersion} available`
+              : "Settings"
+          }
         >
-          <span className="rail-pill">
+          <span className="rail-pill" style={{ position: "relative" }}>
             <Settings size={20} />
+            {updateInfo?.updateAvailable && (
+              <span
+                style={{
+                  position: "absolute",
+                  top: 4,
+                  right: 10,
+                  width: 7,
+                  height: 7,
+                  borderRadius: "50%",
+                  background: "var(--accent)",
+                  boxShadow: "0 0 0 2px var(--bg-rail, #11131a)",
+                }}
+              />
+            )}
           </span>
           Settings
         </button>
@@ -1397,6 +1485,49 @@ export default function App() {
 
       {/* Main Content Workspace */}
       <main className={`main-area ${tab === "nowPlaying" ? "no-pad" : ""}`}>
+        {updateInfo?.updateAvailable && !updateBannerDismissed && (
+          <div
+            className="scan-banner"
+            style={{
+              margin: tab === "nowPlaying" ? "12px 16px 0" : "0 0 14px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ minWidth: 200 }}>
+              <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+                Update available: Symphotific v{updateInfo.latestVersion} (current: v{updateInfo.currentVersion})
+              </div>
+              {updateProgress && (
+                <div className="track-sub" style={{ marginTop: 2 }}>
+                  Downloading {updateProgress.fileName}:{" "}
+                  {formatFileSize(updateProgress.downloadedBytes)}
+                  {updateProgress.totalBytes > 0
+                    ? ` / ${formatFileSize(updateProgress.totalBytes)}`
+                    : ""}
+                </div>
+              )}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <button
+                className="pill-btn primary sm"
+                disabled={installingUpdate}
+                onClick={handleInstallUpdate}
+              >
+                {installingUpdate ? "Updating..." : "Update Now"}
+              </button>
+              <button
+                className="pill-btn sm"
+                onClick={() => setUpdateBannerDismissed(true)}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         {tab === "home" && (
           <HomeView
             tracks={tracks}
@@ -1597,6 +1728,12 @@ export default function App() {
             scanProgress={scanProgress}
             gdriveStatus={gdriveStatus}
             syncingDrive={syncingDriveLog}
+            updateInfo={updateInfo}
+            checkingUpdates={checkingUpdates}
+            installingUpdate={installingUpdate}
+            updateProgress={updateProgress}
+            onCheckForUpdates={() => handleCheckForUpdates(false)}
+            onInstallUpdate={handleInstallUpdate}
             onSyncDriveLog={handleSyncDriveLog}
             onGoogleSignedIn={handleGoogleSignedIn}
             onGoogleSignOut={handleGoogleSignOut}
@@ -1605,6 +1742,26 @@ export default function App() {
             onRefreshSettings={async () => {
               const latest = await invoke<AppSettings>("get_settings");
               setSettings(latest);
+            }}
+            onUploadAppIcon={async () => {
+              try {
+                const nextIcon = await invoke<string | null>("pick_and_set_custom_app_icon");
+                if (nextIcon) {
+                  setSettings((s) => ({ ...s, customAppIcon: nextIcon }));
+                  showToast("Custom app icon updated");
+                }
+              } catch (e) {
+                showToast(`Failed updating app icon: ${e}`);
+              }
+            }}
+            onResetAppIcon={async () => {
+              try {
+                await invoke("reset_custom_app_icon");
+                setSettings((s) => ({ ...s, customAppIcon: null }));
+                showToast("Restored default Symphotific icon");
+              } catch (e) {
+                showToast(`Failed resetting app icon: ${e}`);
+              }
             }}
             onScanDirs={(dirs) => handleScan(dirs)}
           />

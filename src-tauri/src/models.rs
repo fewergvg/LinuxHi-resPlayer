@@ -452,6 +452,29 @@ pub struct GDriveDownloadProgress {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_name: String,
+    pub release_notes: String,
+    pub release_url: String,
+    pub asset_name: Option<String>,
+    pub asset_download_url: Option<String>,
+    pub asset_size: u64,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadProgress {
+    pub file_name: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub music_dirs: Vec<String>,
     pub theme: String, // "dark" | "amoled" | "light"
@@ -475,6 +498,10 @@ pub struct AppSettings {
     pub gemini: GeminiLyricsSettings,
     #[serde(default)]
     pub gdrive: GoogleDriveSettings,
+    #[serde(default)]
+    pub custom_app_icon: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -506,6 +533,8 @@ impl Default for AppSettings {
             lastfm: LastFmSettings::default(),
             gemini: GeminiLyricsSettings::default(),
             gdrive: GoogleDriveSettings::default(),
+            custom_app_icon: None,
+            auto_check_updates: true,
         }
     }
 }

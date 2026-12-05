@@ -287,6 +287,25 @@ export interface GDriveDownloadProgress {
   totalBytes: number;
 }
 
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  assetName: string | null;
+  assetDownloadUrl: string | null;
+  assetSize: number;
+  publishedAt: string | null;
+}
+
+export interface UpdateDownloadProgress {
+  fileName: string;
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
 export interface AppSettings {
   musicDirs: string[];
   theme: ThemeMode;
@@ -306,6 +325,8 @@ export interface AppSettings {
   lastfm: LastFmSettings;
   gemini: GeminiLyricsSettings;
   gdrive: GoogleDriveSettings;
+  customAppIcon: string | null;
+  autoCheckUpdates: boolean;
 }
 
 export interface ListeningLogEntry {

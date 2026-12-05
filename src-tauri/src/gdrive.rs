@@ -307,7 +307,7 @@ fn prune_cache_if_needed(max_cache_mb: u64, keep_path: &Path) {
 
 fn drive_http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent("Symphotific/0.3.0")
+        .user_agent("Symphotific/0.3.1")
         .timeout(Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| e.to_string())
@@ -408,10 +408,18 @@ pub fn get_status() -> GDriveStatus {
     let g = settings.gdrive;
     let (resolved_cid, _) = resolve_oauth_client("", "");
     let has_oauth_client = !resolved_cid.is_empty();
+    let now = unix_now();
+    let has_valid_access = g
+        .access_token
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        && g.token_expires_at.is_none_or(|exp| exp > now + 30);
     let connected = has_oauth_client
-        && g.refresh_token
+        && (g
+            .refresh_token
             .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
+            .is_some_and(|s| !s.trim().is_empty())
+            || has_valid_access);
     let (_, cache_bytes, cached_files) = find_cached_file_map();
     GDriveStatus {
         connected,
@@ -469,7 +477,8 @@ pub async fn connect_oauth(client_id: &str, client_secret: &str) -> Result<GDriv
         ("response_type", "code"),
         ("scope", scopes),
         ("access_type", "offline"),
-        ("prompt", "consent"),
+        ("include_granted_scopes", "true"),
+        ("prompt", "select_account consent"),
         ("code_challenge", &challenge),
         ("code_challenge_method", "S256"),
         ("state", &state),

@@ -1,0 +1,125 @@
+package dev.fewergvg.symphotific.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import dev.fewergvg.symphotific.model.AppSettings
+import dev.fewergvg.symphotific.model.ThemeMode
+
+data class StoredGoogleTokens(
+    val clientId: String,
+    val clientSecret: String,
+    val accessToken: String?,
+    val refreshToken: String?,
+    val tokenExpiresAt: Long?,
+    val userEmail: String?,
+    val userName: String?,
+    val backupFolderId: String?,
+    val backupFileId: String?,
+    val lastSyncedAt: Long?,
+    val lastSyncedCount: Int?,
+)
+
+class SettingsStore(context: Context) {
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("symphotific_prefs", Context.MODE_PRIVATE)
+
+    fun loadSettings(): AppSettings {
+        val themeName = prefs.getString("theme", ThemeMode.DARK.name) ?: ThemeMode.DARK.name
+        val theme = runCatching { ThemeMode.valueOf(themeName) }.getOrDefault(ThemeMode.DARK)
+        return AppSettings(
+            theme = theme,
+            usbBitPerfect = prefs.getBoolean("usb_bit_perfect", true),
+            geminiEnabled = prefs.getBoolean("gemini_enabled", true),
+            geminiApiKey = prefs.getString("gemini_api_key", "") ?: "",
+            geminiModel = prefs.getString("gemini_model", "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite",
+            geminiTargetLanguage = prefs.getString("gemini_target_lang", "English") ?: "English",
+            showRomanization = prefs.getBoolean("show_romanization", true),
+            showTranslation = prefs.getBoolean("show_translation", true),
+            autoGenerateAiLyrics = prefs.getBoolean("auto_gen_ai_lyrics", true),
+            gdriveClientId = prefs.getString("gdrive_client_id", "") ?: "",
+            gdriveClientSecret = prefs.getString("gdrive_client_secret", "") ?: "",
+            gdriveAutoSyncLog = prefs.getBoolean("gdrive_auto_sync_log", true),
+            gdriveMaxCacheMb = prefs.getLong("gdrive_max_cache_mb", 2048L),
+            customIconPath = prefs.getString("custom_icon_path", null),
+            autoCheckUpdates = prefs.getBoolean("auto_check_updates", true),
+        )
+    }
+
+    fun saveSettings(s: AppSettings) {
+        prefs.edit()
+            .putString("theme", s.theme.name)
+            .putBoolean("usb_bit_perfect", s.usbBitPerfect)
+            .putBoolean("gemini_enabled", s.geminiEnabled)
+            .putString("gemini_api_key", s.geminiApiKey)
+            .putString("gemini_model", s.geminiModel)
+            .putString("gemini_target_lang", s.geminiTargetLanguage)
+            .putBoolean("show_romanization", s.showRomanization)
+            .putBoolean("show_translation", s.showTranslation)
+            .putBoolean("auto_gen_ai_lyrics", s.autoGenerateAiLyrics)
+            .putString("gdrive_client_id", s.gdriveClientId)
+            .putString("gdrive_client_secret", s.gdriveClientSecret)
+            .putBoolean("gdrive_auto_sync_log", s.gdriveAutoSyncLog)
+            .putLong("gdrive_max_cache_mb", s.gdriveMaxCacheMb)
+            .putBoolean("auto_check_updates", s.autoCheckUpdates)
+            .apply {
+                if (s.customIconPath == null) remove("custom_icon_path")
+                else putString("custom_icon_path", s.customIconPath)
+            }
+            .apply()
+    }
+
+    fun loadGoogleTokens(): StoredGoogleTokens {
+        return StoredGoogleTokens(
+            clientId = prefs.getString("gdrive_client_id", "") ?: "",
+            clientSecret = prefs.getString("gdrive_client_secret", "") ?: "",
+            accessToken = prefs.getString("gdrive_access_token", null),
+            refreshToken = prefs.getString("gdrive_refresh_token", null),
+            tokenExpiresAt = if (prefs.contains("gdrive_token_expires_at")) {
+                prefs.getLong("gdrive_token_expires_at", 0L)
+            } else null,
+            userEmail = prefs.getString("gdrive_user_email", null),
+            userName = prefs.getString("gdrive_user_name", null),
+            backupFolderId = prefs.getString("gdrive_backup_folder_id", null),
+            backupFileId = prefs.getString("gdrive_backup_file_id", null),
+            lastSyncedAt = if (prefs.contains("gdrive_last_synced_at")) {
+                prefs.getLong("gdrive_last_synced_at", 0L)
+            } else null,
+            lastSyncedCount = if (prefs.contains("gdrive_last_synced_count")) {
+                prefs.getInt("gdrive_last_synced_count", 0)
+            } else null,
+        )
+    }
+
+    fun saveGoogleTokens(tokens: StoredGoogleTokens) {
+        prefs.edit().apply {
+            putString("gdrive_client_id", tokens.clientId)
+            putString("gdrive_client_secret", tokens.clientSecret)
+            putNullableString("gdrive_access_token", tokens.accessToken)
+            putNullableString("gdrive_refresh_token", tokens.refreshToken)
+            if (tokens.tokenExpiresAt != null) putLong("gdrive_token_expires_at", tokens.tokenExpiresAt)
+            else remove("gdrive_token_expires_at")
+            putNullableString("gdrive_user_email", tokens.userEmail)
+            putNullableString("gdrive_user_name", tokens.userName)
+            putNullableString("gdrive_backup_folder_id", tokens.backupFolderId)
+            putNullableString("gdrive_backup_file_id", tokens.backupFileId)
+            if (tokens.lastSyncedAt != null) putLong("gdrive_last_synced_at", tokens.lastSyncedAt)
+            else remove("gdrive_last_synced_at")
+            if (tokens.lastSyncedCount != null) putInt("gdrive_last_synced_count", tokens.lastSyncedCount)
+            else remove("gdrive_last_synced_count")
+        }.apply()
+    }
+
+    fun clearGoogleAuthOnly() {
+        prefs.edit()
+            .remove("gdrive_access_token")
+            .remove("gdrive_refresh_token")
+            .remove("gdrive_token_expires_at")
+            .remove("gdrive_user_email")
+            .remove("gdrive_user_name")
+            .apply()
+    }
+
+    private fun SharedPreferences.Editor.putNullableString(key: String, value: String?) {
+        if (value == null) remove(key) else putString(key, value)
+    }
+}
