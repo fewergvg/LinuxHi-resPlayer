@@ -144,3 +144,58 @@ export const EQ_PRESETS: Record<string, { preampDb: number; bands: number[] }> =
   "Treble Sparkle": { preampDb: -2.0, bands: [0, 0, 0, 0, 0, 0.5, 1.5, 3.0, 4.0, 4.5] },
   Electronic: { preampDb: -3.0, bands: [4.5, 3.5, 1.5, -1.0, -0.5, 0.5, 1.5, 2.5, 3.5, 3.0] },
 };
+
+export function gdriveUriToTrack(uri: string): Track | null {
+  if (!uri.startsWith("gdrive://")) return null;
+  const rest = uri.slice("gdrive://".length);
+  const slash = rest.indexOf("/");
+  const fileName = slash >= 0 ? rest.slice(slash + 1) : rest;
+  const parts = fileName.split(".");
+  const ext = parts.length > 1 ? parts[parts.length - 1].toUpperCase() : "AUDIO";
+  const title = parts.length > 1 ? parts.slice(0, -1).join(".") : fileName;
+  return {
+    id: 0,
+    path: uri,
+    title: title || fileName || "Google Drive Track",
+    artist: "Google Drive",
+    album: "Google Drive",
+    albumArtist: "Google Drive",
+    genre: null,
+    trackNumber: null,
+    discNumber: null,
+    year: null,
+    durationMs: 0,
+    sampleRate: null,
+    bitDepth: null,
+    channels: null,
+    bitrateKbps: null,
+    format: ext,
+    fileSize: 0,
+    coverPath: null,
+    accentColor: null,
+    hasLyrics: false,
+    isFavorite: false,
+    playCount: 0,
+    lastPlayed: null,
+    dateAdded: 0,
+    replaygainTrack: null,
+    replaygainAlbum: null,
+  };
+}
+
+export function isSameTrackOrDriveItem(
+  activePath: string | null | undefined,
+  trackPath: string
+): boolean {
+  if (!activePath) return false;
+  if (activePath === trackPath) return true;
+  if (!trackPath.startsWith("gdrive://")) return false;
+  const rest = trackPath.slice("gdrive://".length);
+  const slash = rest.indexOf("/");
+  const fileId = slash >= 0 ? rest.slice(0, slash) : rest;
+  if (!fileId) return false;
+  const safeId = fileId.replace(/[^A-Za-z0-9_-]/g, "_");
+  const idx = activePath.lastIndexOf("/");
+  const base = idx >= 0 ? activePath.slice(idx + 1) : activePath;
+  return base.startsWith(`${safeId}.`);
+}

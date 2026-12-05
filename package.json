@@ -1,7 +1,8 @@
 {
   "name": "archivetune-linux",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.3.0",
+  "author": "fewergvg",
   "type": "module",
   "scripts": {
     "dev": "vite",

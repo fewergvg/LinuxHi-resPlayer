@@ -33,6 +33,25 @@ pub struct Track {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ListeningLogEntry {
+    pub id: i64,
+    pub track_path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub duration_ms: u64,
+    pub sample_rate: Option<u32>,
+    pub bit_depth: Option<u8>,
+    pub format: String,
+    pub cover_path: Option<String>,
+    pub audio_device: Option<String>,
+    pub bit_perfect: bool,
+    pub played_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TrackTechnicalInfo {
     pub path: String,
     pub file_size: u64,
@@ -318,6 +337,119 @@ impl Default for GeminiLyricsSettings {
     }
 }
 
+fn default_max_cache_mb() -> u64 {
+    2048
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GoogleDriveSettings {
+    pub client_id: String,
+    pub client_secret: String,
+    pub access_token: Option<String>,
+    pub refresh_token: Option<String>,
+    pub token_expires_at: Option<i64>,
+    pub user_email: Option<String>,
+    pub user_name: Option<String>,
+    pub backup_folder_id: Option<String>,
+    pub backup_file_id: Option<String>,
+    pub last_backup_at: Option<i64>,
+    pub last_backup_count: Option<u32>,
+    #[serde(default = "default_true")]
+    pub auto_backup_log: bool,
+    #[serde(default = "default_max_cache_mb")]
+    pub max_cache_mb: u64,
+}
+
+impl Default for GoogleDriveSettings {
+    fn default() -> Self {
+        Self {
+            client_id: String::new(),
+            client_secret: String::new(),
+            access_token: None,
+            refresh_token: None,
+            token_expires_at: None,
+            user_email: None,
+            user_name: None,
+            backup_folder_id: None,
+            backup_file_id: None,
+            last_backup_at: None,
+            last_backup_count: None,
+            auto_backup_log: true,
+            max_cache_mb: default_max_cache_mb(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GDriveCredentials {
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GDriveStatus {
+    pub connected: bool,
+    pub has_oauth_client: bool,
+    pub user_email: Option<String>,
+    pub user_name: Option<String>,
+    pub last_backup_at: Option<i64>,
+    pub last_backup_count: Option<u32>,
+    pub cache_bytes: u64,
+    pub cached_files: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GDriveItem {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub is_folder: bool,
+    pub size: u64,
+    pub modified_time: Option<String>,
+    pub cached: bool,
+    pub cached_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GDriveBackupResult {
+    pub file_id: String,
+    pub file_name: String,
+    pub entry_count: usize,
+    pub backed_up_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GDriveRestoreResult {
+    pub added: usize,
+    pub skipped: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GDriveSyncResult {
+    pub pulled: usize,
+    pub pushed: usize,
+    pub total: usize,
+    pub synced_at: i64,
+    pub file_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GDriveDownloadProgress {
+    pub file_id: String,
+    pub name: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -341,6 +473,8 @@ pub struct AppSettings {
     pub lastfm: LastFmSettings,
     #[serde(default)]
     pub gemini: GeminiLyricsSettings,
+    #[serde(default)]
+    pub gdrive: GoogleDriveSettings,
 }
 
 impl Default for AppSettings {
@@ -371,6 +505,7 @@ impl Default for AppSettings {
             lyrics_center_align: false,
             lastfm: LastFmSettings::default(),
             gemini: GeminiLyricsSettings::default(),
+            gdrive: GoogleDriveSettings::default(),
         }
     }
 }

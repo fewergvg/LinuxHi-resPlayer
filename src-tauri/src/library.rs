@@ -1,4 +1,6 @@
-use crate::models::{AppSettings, Playlist, ScanProgress, Track, TrackTechnicalInfo};
+use crate::models::{
+    AppSettings, ListeningLogEntry, Playlist, ScanProgress, Track, TrackTechnicalInfo,
+};
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey};
@@ -64,6 +66,13 @@ pub fn lyrics_ai_cache_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("archivetune")
         .join("lyrics_ai")
+}
+
+pub fn gdrive_audio_cache_dir() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("archivetune")
+        .join("gdrive_audio")
 }
 
 pub fn db_path() -> PathBuf {
@@ -135,7 +144,24 @@ pub fn open_db() -> Result<Connection, String> {
             album_artist TEXT NOT NULL,
             duration_secs INTEGER NOT NULL,
             timestamp INTEGER NOT NULL
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS listening_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            track_path TEXT NOT NULL,
+            title TEXT NOT NULL,
+            artist TEXT NOT NULL,
+            album TEXT NOT NULL,
+            album_artist TEXT NOT NULL DEFAULT '',
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            sample_rate INTEGER,
+            bit_depth INTEGER,
+            format TEXT NOT NULL DEFAULT '',
+            cover_path TEXT,
+            audio_device TEXT,
+            bit_perfect INTEGER NOT NULL DEFAULT 1,
+            played_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_listening_log_played_at ON listening_log(played_at DESC);",
     )
     .map_err(|e| e.to_string())?;
 
@@ -152,6 +178,41 @@ pub fn open_db() -> Result<Connection, String> {
     ];
     for sql in migrations {
         let _ = conn.execute(sql, []);
+    }
+
+    // One-time backfill from existing tracks.last_played history
+    let seeded: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'listening_log_seeded_v1'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    if seeded.is_none() {
+        let existing_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM listening_log", [], |r| r.get(0))
+            .unwrap_or(0);
+        if existing_count == 0 {
+            let _ = conn.execute(
+                "INSERT INTO listening_log (
+                    track_path, title, artist, album, album_artist,
+                    duration_ms, sample_rate, bit_depth, format, cover_path,
+                    audio_device, bit_perfect, played_at
+                 )
+                 SELECT
+                    path, title, artist, album, album_artist,
+                    duration_ms, sample_rate, bit_depth, format, cover_path,
+                    NULL, 1, last_played
+                 FROM tracks
+                 WHERE last_played IS NOT NULL
+                 ORDER BY last_played ASC",
+                [],
+            );
+        }
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('listening_log_seeded_v1', '1')",
+            [],
+        );
     }
 
     Ok(conn)
@@ -305,7 +366,11 @@ pub fn toggle_favorite(path: &str) -> Result<bool, String> {
     Ok(next != 0)
 }
 
-pub fn record_play(path: &str) -> Result<(), String> {
+pub fn record_play_with_context(
+    path: &str,
+    audio_device: Option<&str>,
+    bit_perfect: bool,
+) -> Result<(), String> {
     let conn = open_db()?;
     let now = unix_now();
     conn.execute(
@@ -313,7 +378,472 @@ pub fn record_play(path: &str) -> Result<(), String> {
         params![now, path],
     )
     .map_err(|e| e.to_string())?;
+
+    let meta: Option<(String, String, String, String, i64, Option<u32>, Option<u8>, String, Option<String>)> =
+        conn.query_row(
+            "SELECT title, artist, album, album_artist, duration_ms, sample_rate, bit_depth, format, cover_path
+             FROM tracks WHERE path = ?1",
+            params![path],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            },
+        )
+        .ok();
+
+    let fallback_title = Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Unknown Track")
+        .to_string();
+
+    let (title, artist, album, album_artist, duration_ms, sample_rate, bit_depth, format, cover_path) =
+        meta.unwrap_or_else(|| {
+            if Path::new(path).is_file() {
+                let probed = probe_audio_file_as_track(Path::new(path), None);
+                (
+                    probed.title,
+                    probed.artist,
+                    probed.album,
+                    probed.album_artist,
+                    probed.duration_ms as i64,
+                    probed.sample_rate,
+                    probed.bit_depth,
+                    probed.format,
+                    probed.cover_path,
+                )
+            } else {
+                let ext = Path::new(path)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("AUDIO")
+                    .to_uppercase();
+                (
+                    fallback_title,
+                    "Unknown Artist".to_string(),
+                    "Unknown Album".to_string(),
+                    "Unknown Artist".to_string(),
+                    0,
+                    None,
+                    None,
+                    ext,
+                    None,
+                )
+            }
+        });
+
+    let device_clean = audio_device
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_string);
+
+    conn.execute(
+        "INSERT INTO listening_log (
+            track_path, title, artist, album, album_artist,
+            duration_ms, sample_rate, bit_depth, format, cover_path,
+            audio_device, bit_perfect, played_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            path,
+            title,
+            artist,
+            album,
+            album_artist,
+            duration_ms,
+            sample_rate,
+            bit_depth,
+            format,
+            cover_path,
+            device_clean,
+            if bit_perfect { 1i64 } else { 0i64 },
+            now,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
     Ok(())
+}
+
+#[allow(dead_code)]
+pub fn record_play(path: &str) -> Result<(), String> {
+    record_play_with_context(path, None, true)
+}
+
+pub fn get_listening_log(limit: Option<u32>) -> Result<Vec<ListeningLogEntry>, String> {
+    let conn = open_db()?;
+    let max_rows = limit.unwrap_or(5000).clamp(1, 50_000) as i64;
+    let mut stmt = conn
+        .prepare(
+            "SELECT l.id, l.track_path, l.title, l.artist, l.album, l.album_artist,
+                    l.duration_ms, l.sample_rate, l.bit_depth, l.format,
+                    COALESCE(l.cover_path, t.cover_path), l.audio_device, l.bit_perfect, l.played_at
+             FROM listening_log l
+             LEFT JOIN tracks t ON t.path = l.track_path
+             ORDER BY l.played_at DESC, l.id DESC
+             LIMIT ?1",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let rows = stmt
+        .query_map(params![max_rows], |r| {
+            Ok(ListeningLogEntry {
+                id: r.get(0)?,
+                track_path: r.get(1)?,
+                title: r.get(2)?,
+                artist: r.get(3)?,
+                album: r.get(4)?,
+                album_artist: r.get(5)?,
+                duration_ms: r.get::<_, i64>(6)?.max(0) as u64,
+                sample_rate: r.get(7)?,
+                bit_depth: r.get(8)?,
+                format: r.get(9)?,
+                cover_path: r.get(10)?,
+                audio_device: r.get(11)?,
+                bit_perfect: r.get::<_, i64>(12)? != 0,
+                played_at: r.get(13)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+
+    Ok(rows.flatten().collect())
+}
+
+pub fn delete_listening_log_entry(id: i64) -> Result<(), String> {
+    let conn = open_db()?;
+    conn.execute("DELETE FROM listening_log WHERE id = ?1", params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn clear_listening_log() -> Result<(), String> {
+    let conn = open_db()?;
+    conn.execute("DELETE FROM listening_log", [])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn civil_from_unix_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m, d)
+}
+
+pub fn format_unix_iso8601(ts: i64) -> String {
+    let days = ts.div_euclid(86_400);
+    let secs_of_day = ts.rem_euclid(86_400);
+    let (year, month, day) = civil_from_unix_days(days);
+    let hour = secs_of_day / 3600;
+    let min = (secs_of_day % 3600) / 60;
+    let sec = secs_of_day % 60;
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        year, month, day, hour, min, sec
+    )
+}
+
+pub fn format_unix_compact_date(ts: i64) -> String {
+    let days = ts.div_euclid(86_400);
+    let (year, month, day) = civil_from_unix_days(days);
+    format!("{:04}{:02}{:02}", year, month, day)
+}
+
+fn format_duration_mmss(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{}:{:02}", mins, secs)
+}
+
+fn csv_escape(field: &str) -> String {
+    if field.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+fn md_escape(field: &str) -> String {
+    field.replace('|', "\\|").replace(['\n', '\r'], " ")
+}
+
+pub fn filter_listening_log(
+    entries: Vec<ListeningLogEntry>,
+    from_ts: Option<i64>,
+    to_ts: Option<i64>,
+    search: Option<&str>,
+    hires_only: bool,
+    bit_perfect_only: bool,
+) -> Vec<ListeningLogEntry> {
+    let q = search.map(|s| s.trim().to_lowercase()).unwrap_or_default();
+    entries
+        .into_iter()
+        .filter(|e| {
+            if let Some(f) = from_ts {
+                if e.played_at < f {
+                    return false;
+                }
+            }
+            if let Some(t) = to_ts {
+                if e.played_at > t {
+                    return false;
+                }
+            }
+            if hires_only {
+                let hi = e.sample_rate.unwrap_or(0) > 48_000
+                    || e.bit_depth.unwrap_or(16) > 16
+                    || matches!(e.format.to_uppercase().as_str(), "DSF" | "DFF");
+                if !hi {
+                    return false;
+                }
+            }
+            if bit_perfect_only && !e.bit_perfect {
+                return false;
+            }
+            if !q.is_empty() {
+                let matches = e.title.to_lowercase().contains(&q)
+                    || e.artist.to_lowercase().contains(&q)
+                    || e.album.to_lowercase().contains(&q)
+                    || e.format.to_lowercase().contains(&q)
+                    || e.audio_device
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(&q);
+                if !matches {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect()
+}
+
+pub fn format_listening_log_export(
+    entries: &[ListeningLogEntry],
+    format: &str,
+) -> Result<String, String> {
+    match format.trim().to_lowercase().as_str() {
+        "csv" => {
+            let mut out = String::from(
+                "id,played_at_iso,played_at_unix,title,artist,album,album_artist,duration_ms,duration,format,sample_rate_hz,bit_depth,audio_device,bit_perfect,track_path\n",
+            );
+            for e in entries {
+                let sr = e.sample_rate.map(|v| v.to_string()).unwrap_or_default();
+                let bd = e.bit_depth.map(|v| v.to_string()).unwrap_or_default();
+                let dev = e.audio_device.as_deref().unwrap_or("");
+                let row = [
+                    e.id.to_string(),
+                    format_unix_iso8601(e.played_at),
+                    e.played_at.to_string(),
+                    csv_escape(&e.title),
+                    csv_escape(&e.artist),
+                    csv_escape(&e.album),
+                    csv_escape(&e.album_artist),
+                    e.duration_ms.to_string(),
+                    format_duration_mmss(e.duration_ms),
+                    csv_escape(&e.format),
+                    sr,
+                    bd,
+                    csv_escape(dev),
+                    e.bit_perfect.to_string(),
+                    csv_escape(&e.track_path),
+                ]
+                .join(",");
+                out.push_str(&row);
+                out.push('\n');
+            }
+            Ok(out)
+        }
+        "json" => {
+            let total_ms: u64 = entries.iter().map(|e| e.duration_ms).sum();
+            let doc = serde_json::json!({
+                "app": "Symphotific",
+                "developer": "fewergvg",
+                "exportedAt": format_unix_iso8601(unix_now()),
+                "totalEntries": entries.len(),
+                "totalDurationMs": total_ms,
+                "entries": entries,
+            });
+            serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
+        }
+        "markdown" | "md" => {
+            let total_ms: u64 = entries.iter().map(|e| e.duration_ms).sum();
+            let total_mins = total_ms / 60_000;
+            let mut out = String::new();
+            out.push_str("# Symphotific Listening Log\n\n");
+            out.push_str(&format!(
+                "- **Exported (UTC)**: {}\n",
+                format_unix_iso8601(unix_now())
+            ));
+            out.push_str(&format!("- **Total Plays**: {}\n", entries.len()));
+            out.push_str(&format!(
+                "- **Total Listening Time**: {}h {}m\n\n",
+                total_mins / 60,
+                total_mins % 60
+            ));
+            out.push_str(
+                "| Date (UTC) | Title | Artist | Album | Format | Device | Bit-Perfect | Duration |\n",
+            );
+            out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
+            for e in entries {
+                let mut spec = e.format.clone();
+                if let Some(sr) = e.sample_rate {
+                    let khz = (sr as f64) / 1000.0;
+                    spec.push_str(&format!(" {:.1}kHz", khz));
+                }
+                if let Some(bd) = e.bit_depth {
+                    spec.push_str(&format!("/{}bit", bd));
+                }
+                out.push_str(&format!(
+                    "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                    format_unix_iso8601(e.played_at),
+                    md_escape(&e.title),
+                    md_escape(&e.artist),
+                    md_escape(&e.album),
+                    md_escape(spec.trim()),
+                    md_escape(e.audio_device.as_deref().unwrap_or("auto")),
+                    if e.bit_perfect { "Yes" } else { "No" },
+                    format_duration_mmss(e.duration_ms),
+                ));
+            }
+            Ok(out)
+        }
+        "m3u8" | "m3u" => {
+            let mut out = String::from("#EXTM3U\n");
+            let mut seen = HashSet::new();
+            for e in entries {
+                if !seen.insert(e.track_path.clone()) {
+                    continue;
+                }
+                let secs = (e.duration_ms / 1000) as i64;
+                out.push_str(&format!("#EXTINF:{},{} - {}\n", secs, e.artist, e.title));
+                out.push_str(&e.track_path);
+                out.push('\n');
+            }
+            Ok(out)
+        }
+        other => Err(format!("Unsupported export format: {}", other)),
+    }
+}
+
+pub fn listening_log_meta_key(e: &ListeningLogEntry) -> Option<(i64, String, String)> {
+    let title_norm = e.title.trim().to_lowercase();
+    if title_norm.is_empty() {
+        return None;
+    }
+    let artist_norm = e.artist.trim().to_lowercase();
+    Some((e.played_at, title_norm, artist_norm))
+}
+
+pub(crate) fn merge_listening_log_entries_in_conn(
+    conn: &mut Connection,
+    entries: &[ListeningLogEntry],
+) -> Result<(usize, usize, usize), String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+
+    let mut existing_by_path: HashSet<(String, i64)> = HashSet::new();
+    let mut existing_by_meta: HashSet<(i64, String, String)> = HashSet::new();
+    {
+        let mut stmt = tx
+            .prepare("SELECT track_path, played_at, title, artist FROM listening_log")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for (track_path, played_at, title, artist) in rows.flatten() {
+            existing_by_path.insert((track_path, played_at));
+            let title_norm = title.trim().to_lowercase();
+            if !title_norm.is_empty() {
+                existing_by_meta.insert((played_at, title_norm, artist.trim().to_lowercase()));
+            }
+        }
+    }
+
+    let mut added = 0usize;
+    let mut skipped = 0usize;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO listening_log (
+                    track_path, title, artist, album, album_artist,
+                    duration_ms, sample_rate, bit_depth, format, cover_path,
+                    audio_device, bit_perfect, played_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            )
+            .map_err(|e| e.to_string())?;
+
+        for e in entries {
+            let path_key = (e.track_path.clone(), e.played_at);
+            let meta_key = listening_log_meta_key(e);
+            if existing_by_path.contains(&path_key)
+                || meta_key
+                    .as_ref()
+                    .is_some_and(|mk| existing_by_meta.contains(mk))
+            {
+                skipped += 1;
+                continue;
+            }
+            existing_by_path.insert(path_key);
+            if let Some(mk) = meta_key {
+                existing_by_meta.insert(mk);
+            }
+            if insert
+                .execute(params![
+                    e.track_path,
+                    e.title,
+                    e.artist,
+                    e.album,
+                    e.album_artist,
+                    e.duration_ms as i64,
+                    e.sample_rate,
+                    e.bit_depth,
+                    e.format,
+                    e.cover_path,
+                    e.audio_device,
+                    if e.bit_perfect { 1i64 } else { 0i64 },
+                    e.played_at,
+                ])
+                .is_ok()
+            {
+                added += 1;
+            }
+        }
+    }
+
+    let total: i64 = tx
+        .query_row("SELECT COUNT(*) FROM listening_log", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((added, skipped, total.max(0) as usize))
+}
+
+pub fn merge_listening_log_entries(entries: &[ListeningLogEntry]) -> Result<(usize, usize, usize), String> {
+    let mut conn = open_db()?;
+    merge_listening_log_entries_in_conn(&mut conn, entries)
 }
 
 // ---------- Playlists ----------
@@ -917,6 +1447,111 @@ fn probe_single_file(
     })
 }
 
+pub fn probe_audio_file_as_track(path: &Path, fallback_name: Option<&str>) -> Track {
+    let meta = fs::metadata(path).ok();
+    let file_size = meta.as_ref().map(|m| m.len() as i64).unwrap_or(0);
+    let mtime = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let now = unix_now();
+    let cover_cache = Mutex::new(HashMap::new());
+
+    if let Some(row) = probe_single_file(path, file_size, mtime, now, &cover_cache) {
+        let mut t = Track {
+            id: 0,
+            path: row.path,
+            title: row.title,
+            artist: row.artist,
+            album: row.album,
+            album_artist: row.album_artist,
+            genre: row.genre,
+            track_number: row.track_number.map(|v| v as u32),
+            disc_number: row.disc_number.map(|v| v as u32),
+            year: row.year.map(|v| v as u32),
+            duration_ms: row.duration_ms.max(0) as u64,
+            sample_rate: row.sample_rate.map(|v| v as u32),
+            bit_depth: row.bit_depth.map(|v| v as u8),
+            channels: row.channels.map(|v| v as u8),
+            bitrate_kbps: row.bitrate_kbps.map(|v| v as u32),
+            format: row.format,
+            file_size: row.file_size.max(0) as u64,
+            cover_path: row.cover_path,
+            accent_color: row.accent_color,
+            has_lyrics: row.has_lyrics != 0,
+            is_favorite: false,
+            play_count: 0,
+            last_played: None,
+            date_added: row.date_added,
+            replaygain_track: row.replaygain_track,
+            replaygain_album: row.replaygain_album,
+        };
+        if let Some(name) = fallback_name {
+            let fallback_stem = Path::new(name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(name)
+                .to_string();
+            let current_stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            if t.title == current_stem && !fallback_stem.is_empty() {
+                t.title = fallback_stem;
+            }
+        }
+        return t;
+    }
+
+    let raw_name = fallback_name.unwrap_or_else(|| {
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Cloud Track")
+    });
+    let title = Path::new(raw_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(raw_name)
+        .to_string();
+    let format = Path::new(raw_name)
+        .extension()
+        .or_else(|| path.extension())
+        .and_then(|e| e.to_str())
+        .unwrap_or("AUDIO")
+        .to_uppercase();
+
+    Track {
+        id: 0,
+        path: path.to_string_lossy().to_string(),
+        title,
+        artist: "Google Drive".to_string(),
+        album: "Cloud Library".to_string(),
+        album_artist: "Google Drive".to_string(),
+        genre: None,
+        track_number: None,
+        disc_number: None,
+        year: None,
+        duration_ms: 0,
+        sample_rate: None,
+        bit_depth: None,
+        channels: None,
+        bitrate_kbps: None,
+        format,
+        file_size: file_size.max(0) as u64,
+        cover_path: None,
+        accent_color: None,
+        has_lyrics: false,
+        is_favorite: false,
+        play_count: 0,
+        last_played: None,
+        date_added: now,
+        replaygain_track: None,
+        replaygain_album: None,
+    }
+}
+
 pub fn scan_directories<F>(dirs: &[String], on_progress: F) -> Result<Vec<Track>, String>
 where
     F: Fn(ScanProgress) + Send + Sync,
@@ -1158,5 +1793,159 @@ mod tests {
         let elapsed = start.elapsed();
         eprintln!("Incremental scan of {} tracks in {:.2}s", tracks.len(), elapsed.as_secs_f64());
         assert!(!tracks.is_empty());
+    }
+
+    fn sample_log_entries() -> Vec<ListeningLogEntry> {
+        vec![
+            ListeningLogEntry {
+                id: 1,
+                track_path: "/music/01.flac".to_string(),
+                title: "Song, \"One\"".to_string(),
+                artist: "Artist A".to_string(),
+                album: "Album X".to_string(),
+                album_artist: "Artist A".to_string(),
+                duration_ms: 215_000,
+                sample_rate: Some(96_000),
+                bit_depth: Some(24),
+                format: "FLAC".to_string(),
+                cover_path: None,
+                audio_device: Some("alsa/hw:2,0".to_string()),
+                bit_perfect: true,
+                played_at: 1_700_000_000,
+            },
+            ListeningLogEntry {
+                id: 2,
+                track_path: "/music/01.flac".to_string(),
+                title: "Song, \"One\"".to_string(),
+                artist: "Artist A".to_string(),
+                album: "Album X".to_string(),
+                album_artist: "Artist A".to_string(),
+                duration_ms: 215_000,
+                sample_rate: Some(96_000),
+                bit_depth: Some(24),
+                format: "FLAC".to_string(),
+                cover_path: None,
+                audio_device: Some("pipewire/dac".to_string()),
+                bit_perfect: false,
+                played_at: 1_700_000_500,
+            },
+        ]
+    }
+
+    #[test]
+    fn formats_unix_timestamp_as_iso8601() {
+        assert_eq!(format_unix_iso8601(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_unix_iso8601(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(format_unix_compact_date(1_700_000_000), "20231114");
+    }
+
+    #[test]
+    fn exports_listening_log_csv_with_proper_escaping() {
+        let entries = sample_log_entries();
+        let csv = format_listening_log_export(&entries[..1], "csv").unwrap();
+        assert!(csv.starts_with("id,played_at_iso,"));
+        assert!(csv.contains("\"Song, \"\"One\"\"\""));
+        assert!(csv.contains("2023-11-14T22:13:20Z"));
+        assert!(csv.contains(",96000,24,alsa/hw:2,0".replace("hw:2,0", "\"hw:2,0\"").as_str()) || csv.contains("\"alsa/hw:2,0\""));
+    }
+
+    #[test]
+    fn exports_listening_log_json_markdown_and_m3u8() {
+        let entries = sample_log_entries();
+        let json_out = format_listening_log_export(&entries, "json").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+        assert_eq!(v["totalEntries"], 2);
+        assert_eq!(v["totalDurationMs"], 430_000);
+
+        let md_out = format_listening_log_export(&entries, "md").unwrap();
+        assert!(md_out.contains("# Symphotific Listening Log"));
+        assert!(md_out.contains("| Date (UTC) | Title |"));
+        assert!(md_out.contains("96.0kHz/24bit"));
+
+        let m3u_out = format_listening_log_export(&entries, "m3u8").unwrap();
+        assert!(m3u_out.starts_with("#EXTM3U\n"));
+        // Deduplicated path across two log entries
+        assert_eq!(m3u_out.matches("/music/01.flac").count(), 1);
+    }
+
+    #[test]
+    fn merge_listening_log_deduplicates_across_devices_with_different_paths() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE listening_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_path TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL,
+                album_artist TEXT NOT NULL DEFAULT '',
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                sample_rate INTEGER,
+                bit_depth INTEGER,
+                format TEXT NOT NULL DEFAULT '',
+                cover_path TEXT,
+                audio_device TEXT,
+                bit_perfect INTEGER NOT NULL DEFAULT 0,
+                played_at INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+
+        let dev_a = ListeningLogEntry {
+            id: 1,
+            track_path: "/home/alice/Music/Album/01 Track.flac".to_string(),
+            title: "Morning Dew".to_string(),
+            artist: "Nujabes".to_string(),
+            album: "Modal Soul".to_string(),
+            album_artist: "Nujabes".to_string(),
+            duration_ms: 210_000,
+            sample_rate: Some(44_100),
+            bit_depth: Some(16),
+            format: "FLAC".to_string(),
+            cover_path: None,
+            audio_device: Some("alsa/hw:1,0".to_string()),
+            bit_perfect: true,
+            played_at: 1_700_001_000,
+        };
+        let (a1, s1, t1) = merge_listening_log_entries_in_conn(&mut conn, &[dev_a]).unwrap();
+        assert_eq!((a1, s1, t1), (1, 0, 1));
+
+        // Device B has the same play at the same timestamp on a different OS/path + casing,
+        // plus a genuinely new play from Device B.
+        let dev_b_dup = ListeningLogEntry {
+            id: 10,
+            track_path: "D:\\Music\\Modal Soul\\01 Track.flac".to_string(),
+            title: " morning dew ".to_string(),
+            artist: "NUJABES".to_string(),
+            album: "Modal Soul".to_string(),
+            album_artist: "Nujabes".to_string(),
+            duration_ms: 210_000,
+            sample_rate: Some(44_100),
+            bit_depth: Some(16),
+            format: "FLAC".to_string(),
+            cover_path: None,
+            audio_device: Some("wasapi".to_string()),
+            bit_perfect: true,
+            played_at: 1_700_001_000,
+        };
+        let dev_b_new = ListeningLogEntry {
+            id: 11,
+            track_path: "D:\\Music\\Modal Soul\\02 Track.flac".to_string(),
+            title: "Luv(sic)".to_string(),
+            artist: "Nujabes".to_string(),
+            album: "Modal Soul".to_string(),
+            album_artist: "Nujabes".to_string(),
+            duration_ms: 250_000,
+            sample_rate: Some(96_000),
+            bit_depth: Some(24),
+            format: "FLAC".to_string(),
+            cover_path: None,
+            audio_device: Some("wasapi".to_string()),
+            bit_perfect: true,
+            played_at: 1_700_002_000,
+        };
+        let (a2, s2, t2) =
+            merge_listening_log_entries_in_conn(&mut conn, &[dev_b_dup, dev_b_new]).unwrap();
+        assert_eq!((a2, s2, t2), (1, 1, 2));
     }
 }

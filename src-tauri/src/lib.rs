@@ -1,4 +1,5 @@
 mod audio;
+mod gdrive;
 mod gemini;
 mod lastfm;
 mod library;
@@ -8,8 +9,10 @@ mod mpris;
 
 use audio::AudioEngine;
 use models::{
-    AppSettings, AudioDevice, EqualizerSettings, LastFmAuthToken, LastFmStatus, LyricsPayload,
-    PipeWireStatus, PlaybackState, Playlist, Track, TrackTechnicalInfo,
+    AppSettings, AudioDevice, EqualizerSettings, GDriveBackupResult, GDriveCredentials, GDriveItem,
+    GDriveRestoreResult, GDriveStatus, GDriveSyncResult, LastFmAuthToken, LastFmStatus,
+    ListeningLogEntry, LyricsPayload, PipeWireStatus, PlaybackState, Playlist, Track,
+    TrackTechnicalInfo,
 };
 use mpris::MprisHandle;
 use std::process::Command;
@@ -125,8 +128,127 @@ fn toggle_favorite(path: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn record_play(path: String) -> Result<(), String> {
-    library::record_play(&path)
+fn record_play(path: String, state: State<AppState>) -> Result<(), String> {
+    let (dev, bp) = {
+        let st = state.audio.state.lock();
+        (st.audio_device.clone(), st.bit_perfect)
+    };
+    library::record_play_with_context(&path, Some(&dev), bp)
+}
+
+#[tauri::command]
+async fn get_listening_log(limit: Option<u32>) -> Result<Vec<ListeningLogEntry>, String> {
+    tokio::task::spawn_blocking(move || library::get_listening_log(limit))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn delete_listening_log_entry(id: i64) -> Result<(), String> {
+    library::delete_listening_log_entry(id)
+}
+
+#[tauri::command]
+fn clear_listening_log() -> Result<(), String> {
+    library::clear_listening_log()
+}
+
+#[tauri::command]
+async fn export_listening_log(
+    format: String,
+    from_ts: Option<i64>,
+    to_ts: Option<i64>,
+    search: Option<String>,
+    hires_only: Option<bool>,
+    bit_perfect_only: Option<bool>,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        let ext = match format.trim().to_lowercase().as_str() {
+            "csv" => "csv",
+            "json" => "json",
+            "markdown" | "md" => "md",
+            "m3u8" | "m3u" => "m3u8",
+            other => return Err(format!("Unsupported export format: {}", other)),
+        };
+
+        let all = library::get_listening_log(None)?;
+        let filtered = library::filter_listening_log(
+            all,
+            from_ts,
+            to_ts,
+            search.as_deref(),
+            hires_only.unwrap_or(false),
+            bit_perfect_only.unwrap_or(false),
+        );
+        let content = library::format_listening_log_export(&filtered, ext)?;
+
+        let base_dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let default_name = format!(
+            "symphotific-listening-log-{}.{}",
+            library::format_unix_compact_date(now_secs),
+            ext
+        );
+        let default_path = base_dir.join(&default_name);
+        let default_str = default_path.to_string_lossy().to_string();
+
+        let chosen_path = if let Ok(out) = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--save",
+                "--confirm-overwrite",
+                "--title=Export Listening Log",
+                &format!("--filename={}", default_str),
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if s.is_empty() {
+                    return Ok(None);
+                }
+                std::path::PathBuf::from(s)
+            } else {
+                return Ok(None);
+            }
+        } else if let Ok(out) = Command::new("kdialog")
+            .args(["--getsavefilename", &default_str])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if s.is_empty() {
+                    return Ok(None);
+                }
+                std::path::PathBuf::from(s)
+            } else {
+                return Ok(None);
+            }
+        } else {
+            default_path
+        };
+
+        let final_path = if chosen_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case(ext))
+            .unwrap_or(false)
+        {
+            chosen_path
+        } else {
+            chosen_path.with_extension(ext)
+        };
+
+        std::fs::write(&final_path, content.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(Some(final_path.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---------- Playlists ----------
@@ -273,7 +395,11 @@ fn play_track(
     format: Option<String>,
     state: State<AppState>,
 ) -> Result<(), String> {
-    let _ = library::record_play(&path);
+    let (dev, bp) = {
+        let st = state.audio.state.lock();
+        (st.audio_device.clone(), st.bit_perfect)
+    };
+    let _ = library::record_play_with_context(&path, Some(&dev), bp);
     state
         .audio
         .play_file(&path, sample_rate, bit_depth, format, None, false)
@@ -463,6 +589,71 @@ async fn lastfm_set_love(artist: String, track: String, loved: bool) -> Result<(
     lastfm::set_track_love(&artist, &track, loved).await
 }
 
+// ---------- Google Drive ----------
+
+#[tauri::command]
+fn gdrive_get_status() -> GDriveStatus {
+    gdrive::get_status()
+}
+
+#[tauri::command]
+fn gdrive_parse_credentials_json(raw: String) -> Result<GDriveCredentials, String> {
+    gdrive::parse_credentials_json(&raw)
+}
+
+#[tauri::command]
+async fn gdrive_connect(client_id: String, client_secret: String) -> Result<GDriveStatus, String> {
+    gdrive::connect_oauth(&client_id, &client_secret).await
+}
+
+#[tauri::command]
+fn gdrive_disconnect() -> Result<GDriveStatus, String> {
+    gdrive::disconnect()
+}
+
+#[tauri::command]
+async fn gdrive_list_files(
+    folder_id: Option<String>,
+    search: Option<String>,
+) -> Result<Vec<GDriveItem>, String> {
+    gdrive::list_files(folder_id.as_deref(), search.as_deref()).await
+}
+
+#[tauri::command]
+async fn gdrive_list_folder_audio_recursive(folder_id: String) -> Result<Vec<GDriveItem>, String> {
+    gdrive::list_folder_audio_recursive(&folder_id).await
+}
+
+#[tauri::command]
+async fn gdrive_prepare_track(
+    file_id: String,
+    name: String,
+    size_hint: Option<u64>,
+    app: AppHandle,
+) -> Result<Track, String> {
+    gdrive::prepare_track(&file_id, &name, size_hint, &app).await
+}
+
+#[tauri::command]
+async fn gdrive_backup_listening_log() -> Result<GDriveBackupResult, String> {
+    gdrive::backup_listening_log().await
+}
+
+#[tauri::command]
+async fn gdrive_restore_listening_log() -> Result<GDriveRestoreResult, String> {
+    gdrive::restore_listening_log().await
+}
+
+#[tauri::command]
+async fn gdrive_sync_listening_log() -> Result<GDriveSyncResult, String> {
+    gdrive::sync_listening_log().await
+}
+
+#[tauri::command]
+fn gdrive_clear_cache() -> Result<GDriveStatus, String> {
+    gdrive::clear_cache()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let settings = library::load_app_settings();
@@ -505,6 +696,10 @@ pub fn run() {
             get_track_technical_info,
             toggle_favorite,
             record_play,
+            get_listening_log,
+            delete_listening_log_entry,
+            clear_listening_log,
+            export_listening_log,
             get_playlists,
             create_playlist,
             rename_playlist,
@@ -544,9 +739,20 @@ pub fn run() {
             lastfm_scrobble,
             lastfm_flush_pending,
             lastfm_set_love,
+            gdrive_get_status,
+            gdrive_parse_credentials_json,
+            gdrive_connect,
+            gdrive_disconnect,
+            gdrive_list_files,
+            gdrive_list_folder_audio_recursive,
+            gdrive_prepare_track,
+            gdrive_backup_listening_log,
+            gdrive_restore_listening_log,
+            gdrive_sync_listening_log,
+            gdrive_clear_cache,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building ArchiveTune");
+        .expect("error while building Symphotific");
 
     app.run(move |app_handle, event| {
         if let RunEvent::Exit = event {

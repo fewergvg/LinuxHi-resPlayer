@@ -1,8 +1,8 @@
 [package]
 name = "archivetune-linux"
-version = "0.1.0"
-description = "Bit-perfect local FLAC music player with synced lyrics for Arch Linux, inspired by ArchiveTune"
-authors = ["ArchiveTune Linux"]
+version = "0.3.0"
+description = "Symphotific — Bit-perfect Hi-Res FLAC music player with synced lyrics & cloud sync by fewergvg"
+authors = ["fewergvg"]
 edition = "2021"
 
 [build-dependencies]
@@ -20,7 +20,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 dirs = "6"
 once_cell = "1"
 parking_lot = "0.12"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
 reqwest = { version = "0.13", features = ["json", "query"] }
 base64 = "0.23"
 flate2 = "1.1"

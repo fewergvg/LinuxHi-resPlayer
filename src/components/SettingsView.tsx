@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AppSettings,
+  GDriveStatus,
   LastFmAuthToken,
   LastFmStatus,
   ScanProgress,
@@ -9,12 +10,14 @@ import {
 } from "../types";
 import {
   CheckCircle2,
+  Cloud,
   ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
   FolderPlus,
   FolderSync,
+  Info,
   Keyboard,
   Languages,
   LogOut,
@@ -26,6 +29,7 @@ import {
   Sun,
   Trash2,
   Type,
+  User,
 } from "lucide-react";
 
 interface Props {
@@ -33,6 +37,12 @@ interface Props {
   trackCount: number;
   scanning: boolean;
   scanProgress: ScanProgress | null;
+  gdriveStatus: GDriveStatus | null;
+  syncingDrive: boolean;
+  onSyncDriveLog: () => Promise<void>;
+  onGoogleSignedIn: (st: GDriveStatus) => Promise<void>;
+  onGoogleSignOut: () => Promise<void>;
+  onOpenDrive: () => void;
   onUpdateSettings: (next: AppSettings) => void;
   onRefreshSettings: () => Promise<void>;
   onScanDirs: (dirs: string[]) => void;
@@ -43,6 +53,12 @@ export function SettingsView({
   trackCount,
   scanning,
   scanProgress,
+  gdriveStatus,
+  syncingDrive,
+  onSyncDriveLog,
+  onGoogleSignedIn,
+  onGoogleSignOut,
+  onOpenDrive,
   onUpdateSettings,
   onRefreshSettings,
   onScanDirs,
@@ -66,6 +82,12 @@ export function SettingsView({
   const [showGeminiKey, setShowGeminiKey] = useState(false);
   const [geminiBusy, setGeminiBusy] = useState(false);
   const [geminiMsg, setGeminiMsg] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [googleAuthBusy, setGoogleAuthBusy] = useState(false);
+  const [googleAuthErr, setGoogleAuthErr] = useState<string | null>(null);
+
+  const gdriveConnected = Boolean(gdriveStatus?.connected);
+  const gdriveEmail = gdriveStatus?.userEmail ?? null;
+  const gdriveName = gdriveStatus?.userName ?? null;
 
   useEffect(() => {
     setApiKey(settings.lastfm?.apiKey || "");
@@ -128,7 +150,7 @@ export function SettingsView({
       });
       setPendingToken(tok);
       setLfmMsg({
-        text: "Approve ArchiveTune in your browser, then click '2. Complete Sign-In'.",
+        text: "Approve Symphotific in your browser, then click '2. Complete Sign-In'.",
       });
     } catch (e) {
       setLfmMsg({ text: String(e), isError: true });
@@ -701,6 +723,152 @@ export function SettingsView({
         )}
       </div>
 
+      {/* Google Account & Cross-Device Log Sync */}
+      <div className="card">
+        <div className="card-heading" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Cloud size={18} color="var(--accent)" />
+            <span>Google Account &amp; Cross-Device Log Sync</span>
+            <span className={`badge ${gdriveConnected ? "lossless" : ""}`}>
+              {gdriveConnected
+                ? gdriveName
+                  ? `${gdriveName} (${gdriveEmail || "Signed In"})`
+                  : gdriveEmail || "Signed In"
+                : "Signed Out"}
+            </span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            {gdriveConnected ? (
+              <>
+                <button
+                  className="pill-btn sm primary"
+                  disabled={syncingDrive}
+                  onClick={() => onSyncDriveLog()}
+                >
+                  <RefreshCw size={14} className={syncingDrive ? "spin" : ""} />
+                  {syncingDrive ? "Syncing..." : "Sync Now"}
+                </button>
+                <button className="pill-btn sm" onClick={onOpenDrive}>
+                  Open Drive
+                </button>
+                <button className="pill-btn sm" onClick={() => onGoogleSignOut()}>
+                  <LogOut size={14} />
+                  Sign Out
+                </button>
+              </>
+            ) : gdriveStatus?.hasOauthClient ? (
+              <>
+                <button
+                  className="pill-btn sm primary"
+                  disabled={googleAuthBusy}
+                  onClick={async () => {
+                    setGoogleAuthBusy(true);
+                    setGoogleAuthErr(null);
+                    try {
+                      const next = await invoke<GDriveStatus>("gdrive_connect", {
+                        clientId: settings.gdrive?.clientId || "",
+                        clientSecret: settings.gdrive?.clientSecret || "",
+                      });
+                      await onGoogleSignedIn(next);
+                    } catch (e) {
+                      setGoogleAuthErr(String(e));
+                    } finally {
+                      setGoogleAuthBusy(false);
+                    }
+                  }}
+                >
+                  <CheckCircle2 size={14} />
+                  {googleAuthBusy ? "Signing In..." : "Sign in with Google"}
+                </button>
+                <button className="pill-btn sm" onClick={onOpenDrive}>
+                  Drive Setup
+                </button>
+              </>
+            ) : (
+              <button className="pill-btn sm primary" onClick={onOpenDrive}>
+                Sign in with Google
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="setting-row" style={{ marginTop: 12 }}>
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">Automatic Cross-Device Listening Log Sync</div>
+            <div className="setting-desc">
+              Automatically pulls listening history from other devices on startup &amp; every 5 minutes, and pushes new plays ~20 seconds after playback to <code>Symphotific Backups/symphotific-listening-log-sync.json</code> in Google Drive (with cross-device deduplication).
+            </div>
+          </div>
+          <button
+            className={`m3-switch ${settings.gdrive?.autoBackupLog ? "on" : ""}`}
+            onClick={() =>
+              onUpdateSettings({
+                ...settings,
+                gdrive: {
+                  ...settings.gdrive,
+                  autoBackupLog: !(settings.gdrive?.autoBackupLog ?? true),
+                },
+              })
+            }
+          >
+            <span className="m3-switch-thumb" />
+          </button>
+        </div>
+
+        {gdriveConnected && gdriveStatus?.lastBackupAt && (
+          <>
+            <div className="divider" />
+            <div className="setting-row">
+              <div style={{ flex: 1 }}>
+                <div className="setting-title">Last Synced</div>
+                <div className="setting-desc">
+                  {new Date(gdriveStatus.lastBackupAt * 1000).toLocaleString()} •{" "}
+                  {gdriveStatus.lastBackupCount ?? 0} total plays synced across devices
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        {googleAuthErr && (
+          <div className="lastfm-status-msg error" style={{ marginTop: 10 }}>
+            {googleAuthErr}
+          </div>
+        )}
+
+        <div className="divider" />
+
+        <div className="setting-row">
+          <div style={{ flex: 1 }}>
+            <div className="setting-title">
+              Max Google Drive Audio Cache ({Math.round((settings.gdrive?.maxCacheMb ?? 2048) / 1024 * 10) / 10} GB)
+            </div>
+            <div className="setting-desc">
+              Streamed FLAC/hi-res files are cached locally in <code>~/.cache/archivetune/gdrive_audio/</code> so DAC sample-rate switching and seeking remain bit-perfect.
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, width: 200 }}>
+            <input
+              type="range"
+              className="m3-slider"
+              min={512}
+              max={8192}
+              step={256}
+              value={settings.gdrive?.maxCacheMb ?? 2048}
+              onChange={(e) =>
+                onUpdateSettings({
+                  ...settings,
+                  gdrive: {
+                    ...settings.gdrive,
+                    maxCacheMb: Number(e.target.value),
+                  },
+                })
+              }
+            />
+          </div>
+        </div>
+      </div>
+
       {/* Last.fm Scrobbling */}
       <div className="card">
         <div className="card-heading" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
@@ -981,12 +1149,58 @@ export function SettingsView({
             ["F", "Favorite current track"],
             ["Q", "Toggle Up Next Queue"],
             ["L", "Open Now Playing & Lyrics"],
+            ["D", "Open Google Drive & Sync"],
+            ["H", "Open Listening Log"],
           ].map(([key, label]) => (
             <div key={key} className="shortcut-item">
               <kbd>{key}</kbd>
               <span>{label}</span>
             </div>
           ))}
+        </div>
+      </div>
+
+      {/* About Symphotific */}
+      <div className="card">
+        <div className="card-heading" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Info size={18} color="var(--accent)" />
+            <span>About Symphotific</span>
+            <span className="badge accent">v0.3.0</span>
+          </div>
+          <a
+            href="https://github.com/fewergvg/Symphotific"
+            target="_blank"
+            rel="noreferrer"
+            className="pill-btn sm"
+            style={{ textDecoration: "none" }}
+          >
+            <ExternalLink size={13} />
+            GitHub
+          </a>
+        </div>
+        <div className="setting-row" style={{ marginTop: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flex: 1 }}>
+            <div
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: 12,
+                background: "var(--accent-container, rgba(124,134,255,0.16))",
+                display: "grid",
+                placeItems: "center",
+                color: "var(--accent)",
+              }}
+            >
+              <User size={18} />
+            </div>
+            <div>
+              <div className="setting-title">Developer: fewergvg</div>
+              <div className="setting-desc">
+                Symphotific — Bit-perfect Hi-Res local &amp; cloud music player with word-synced lyrics, Gemini AI annotations, and cross-device Google sync.
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>

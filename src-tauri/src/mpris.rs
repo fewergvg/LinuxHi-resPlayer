@@ -103,17 +103,17 @@ impl MprisHandle {
                     Ok(b) => match b.build().await {
                         Ok(c) => c,
                         Err(e) => {
-                            eprintln!("ArchiveTune MPRIS2: failed to connect to session bus: {}", e);
+                            eprintln!("Symphotific MPRIS2: failed to connect to session bus: {}", e);
                             return;
                         }
                     },
                     Err(e) => {
-                        eprintln!("ArchiveTune MPRIS2: failed to register interfaces: {}", e);
+                        eprintln!("Symphotific MPRIS2: failed to register interfaces: {}", e);
                         return;
                     }
                 },
                 Err(e) => {
-                    eprintln!("ArchiveTune MPRIS2: session bus unavailable: {}", e);
+                    eprintln!("Symphotific MPRIS2: session bus unavailable: {}", e);
                     return;
                 }
             };
@@ -136,7 +136,7 @@ impl MprisHandle {
             };
 
             if !name_ok {
-                eprintln!("ArchiveTune MPRIS2: failed to acquire D-Bus well-known name");
+                eprintln!("Symphotific MPRIS2: failed to acquire D-Bus well-known name");
                 return;
             }
 
@@ -145,7 +145,7 @@ impl MprisHandle {
                 .interface::<_, MprisPlayer>(MPRIS_OBJECT_PATH)
                 .await
             else {
-                eprintln!("ArchiveTune MPRIS2: Player interface missing on object server");
+                eprintln!("Symphotific MPRIS2: Player interface missing on object server");
                 return;
             };
 
@@ -168,9 +168,7 @@ impl MprisHandle {
                         };
 
                         if active_path != cached_track_path {
-                            cached_track = active_path
-                                .as_deref()
-                                .and_then(library::get_track_by_path);
+                            cached_track = active_path.as_deref().and_then(lookup_track_for_mpris);
                             cached_track_path = active_path.clone();
                         }
 
@@ -303,13 +301,21 @@ struct MprisPlayerCache {
     loop_status: String,
 }
 
+fn lookup_track_for_mpris(path: &str) -> Option<Track> {
+    library::get_track_by_path(path).or_else(|| {
+        Path::new(path)
+            .is_file()
+            .then(|| library::probe_audio_file_as_track(Path::new(path), None))
+    })
+}
+
 fn build_initial_cache(audio: &AudioEngine, inner: &MprisInner) -> MprisPlayerCache {
     let st = audio.state.lock().clone();
     let status = playback_status_str(&st).to_string();
     let track = st
         .current_path
         .as_deref()
-        .and_then(library::get_track_by_path);
+        .and_then(lookup_track_for_mpris);
     let metadata = if status == "Stopped" {
         HashMap::new()
     } else {
@@ -516,7 +522,7 @@ impl MprisRoot {
 
     #[zbus(property)]
     async fn identity(&self) -> &str {
-        "ArchiveTune"
+        "Symphotific"
     }
 
     #[zbus(property)]
@@ -840,7 +846,7 @@ mod tests {
     impl SmokeRoot {
         #[zbus(property)]
         async fn identity(&self) -> &str {
-            "ArchiveTune"
+            "Symphotific"
         }
 
         #[zbus(property)]
@@ -882,7 +888,7 @@ mod tests {
             let props: HashMap<String, OwnedValue> = reply.body().deserialize().unwrap();
             assert_eq!(
                 String::try_from(props.get("Identity").unwrap().clone()).unwrap(),
-                "ArchiveTune"
+                "Symphotific"
             );
             assert_eq!(
                 String::try_from(props.get("DesktopEntry").unwrap().clone()).unwrap(),

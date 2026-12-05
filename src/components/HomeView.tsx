@@ -143,7 +143,7 @@ export function HomeView({
         <div style={{ flex: 1, minWidth: 260 }}>
           <div className="home-greeting-kicker">
             <Sparkles size={14} />
-            ARCHIVETUNE LOCAL AUDIOPHILE
+            SYMPHOTIFIC • BY FEWERGVG
           </div>
           <h1 className="home-greeting">{getGreeting()}</h1>
           <div className="home-stats-row">

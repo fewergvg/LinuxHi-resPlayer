@@ -1,11 +1,11 @@
-# Maintainer: ArchiveTune Linux
+# Maintainer: fewergvg
 # Build safely with: BUILDDIR=/tmp/archivetune-makepkg makepkg -f
 pkgname=archivetune-linux
-pkgver=0.2.4
-pkgrel=1
-pkgdesc="Bit-perfect local FLAC music player with synced lyrics and DAC engine for Arch Linux, inspired by ArchiveTune"
+pkgver=0.3.0
+pkgrel=2
+pkgdesc="Symphotific — Bit-perfect Hi-Res music player with synced lyrics, DAC engine & Google sync by fewergvg"
 arch=('x86_64')
-url="https://github.com/rukamori/ArchiveTune"
+url="https://github.com/fewergvg/Symphotific"
 license=('GPL-3.0-or-later')
 depends=('mpv' 'webkit2gtk-4.1' 'gtk3' 'alsa-utils')
 optdepends=(
@@ -28,6 +28,7 @@ build() {
 package() {
   cd "$startdir"
   install -Dm755 "src-tauri/target/release/archivetune-linux" "$pkgdir/usr/bin/archivetune"
+  ln -sf /usr/bin/archivetune "$pkgdir/usr/bin/symphotific"
   install -Dm644 "archivetune.desktop" "$pkgdir/usr/share/applications/archivetune.desktop"
   install -Dm644 "src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/archivetune.png"
 }

@@ -216,6 +216,77 @@ export interface GeminiLyricsSettings {
   autoGenerate: boolean;
 }
 
+export interface GoogleDriveSettings {
+  clientId: string;
+  clientSecret: string;
+  accessToken: string | null;
+  refreshToken: string | null;
+  tokenExpiresAt: number | null;
+  userEmail: string | null;
+  userName: string | null;
+  backupFolderId: string | null;
+  backupFileId: string | null;
+  lastBackupAt: number | null;
+  lastBackupCount: number | null;
+  autoBackupLog: boolean;
+  maxCacheMb: number;
+}
+
+export interface GDriveCredentials {
+  clientId: string;
+  clientSecret: string;
+}
+
+export interface GDriveStatus {
+  connected: boolean;
+  hasOauthClient: boolean;
+  userEmail: string | null;
+  userName: string | null;
+  lastBackupAt: number | null;
+  lastBackupCount: number | null;
+  cacheBytes: number;
+  cachedFiles: number;
+}
+
+export interface GDriveItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  isFolder: boolean;
+  size: number;
+  modifiedTime: string | null;
+  cached: boolean;
+  cachedPath: string | null;
+}
+
+export interface GDriveBackupResult {
+  fileId: string;
+  fileName: string;
+  entryCount: number;
+  backedUpAt: number;
+}
+
+export interface GDriveRestoreResult {
+  added: number;
+  skipped: number;
+  total: number;
+}
+
+export interface GDriveSyncResult {
+  pulled: number;
+  pushed: number;
+  total: number;
+  syncedAt: number;
+  fileName: string;
+}
+
+export interface GDriveDownloadProgress {
+  fileId: string;
+  name: string;
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
 export interface AppSettings {
   musicDirs: string[];
   theme: ThemeMode;
@@ -234,10 +305,28 @@ export interface AppSettings {
   lyricsCenterAlign: boolean;
   lastfm: LastFmSettings;
   gemini: GeminiLyricsSettings;
+  gdrive: GoogleDriveSettings;
+}
+
+export interface ListeningLogEntry {
+  id: number;
+  trackPath: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumArtist: string;
+  durationMs: number;
+  sampleRate: number | null;
+  bitDepth: number | null;
+  format: string;
+  coverPath: string | null;
+  audioDevice: string | null;
+  bitPerfect: boolean;
+  playedAt: number;
 }
 
 export type ThemeMode = "dark" | "amoled" | "light";
-export type NavTab = "home" | "library" | "nowPlaying" | "audio" | "settings";
+export type NavTab = "home" | "library" | "nowPlaying" | "audio" | "drive" | "log" | "settings";
 export type LibrarySubTab = "tracks" | "albums" | "artists" | "folders" | "playlists";
 export type RepeatMode = "off" | "all" | "one";
 export type QualityFilter = "all" | "hires" | "lossless" | "lyrics" | "favorites";

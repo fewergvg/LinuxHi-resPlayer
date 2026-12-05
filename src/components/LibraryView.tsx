@@ -12,12 +12,15 @@ import {
   formatLongDuration,
   formatSampleRate,
   formatTime,
+  gdriveUriToTrack,
   isHiResTrack,
   isLosslessTrack,
+  isSameTrackOrDriveItem,
   trackQualityScore,
 } from "../utils";
 import {
   ArrowLeft,
+  Cloud,
   Disc3,
   Folder,
   FolderSync,
@@ -226,8 +229,9 @@ export function LibraryView({
   const renderTrackRows = (list: Track[], playlistIdToRemove?: number) => (
     <div className="track-list">
       {list.map((track, idx) => {
-        const isActive = currentTrack?.path === track.path;
+        const isActive = isSameTrackOrDriveItem(currentTrack?.path, track.path);
         const hiRes = isHiResTrack(track);
+        const isDriveTrack = track.path.startsWith("gdrive://");
         return (
           <div
             key={`${track.path}-${idx}`}
@@ -237,6 +241,8 @@ export function LibraryView({
             <div className="cover-thumb">
               {track.coverPath ? (
                 <img src={convertFileSrc(track.coverPath)} alt="" loading="lazy" />
+              ) : isDriveTrack ? (
+                <Cloud size={18} color="var(--accent)" />
               ) : (
                 <Disc3 size={20} color="var(--text-muted)" />
               )}
@@ -268,7 +274,7 @@ export function LibraryView({
             >
               <span className="track-dur">
                 {track.hasLyrics ? "LRC • " : ""}
-                {formatTime(track.durationMs)}
+                {track.durationMs > 0 ? formatTime(track.durationMs) : "Cloud"}
               </span>
               <button
                 className={`icon-btn xs ${track.isFavorite ? "fav" : ""}`}
@@ -508,7 +514,9 @@ export function LibraryView({
     const pl = playlists.find((p) => p.id === selectedPlaylistId);
     const plTracks = isFavoritesSmart
       ? favTracks
-      : (pl?.trackPaths.map((p) => trackByPath.get(p)).filter(Boolean) as Track[]) ?? [];
+      : (pl?.trackPaths
+          .map((p) => trackByPath.get(p) ?? gdriveUriToTrack(p))
+          .filter(Boolean) as Track[]) ?? [];
 
     return (
       <div className="detail-view">

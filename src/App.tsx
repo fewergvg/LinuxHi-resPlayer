@@ -5,7 +5,13 @@ import {
   AppSettings,
   AudioDevice,
   EqualizerSettings,
+  GDriveDownloadProgress,
+  GDriveItem,
+  GDriveRestoreResult,
+  GDriveStatus,
+  GDriveSyncResult,
   LibrarySubTab,
+  ListeningLogEntry,
   LyricsPayload,
   NavTab,
   PipeWireStatus,
@@ -20,14 +26,18 @@ import { HomeView } from "./components/HomeView";
 import { LibraryView } from "./components/LibraryView";
 import { NowPlayingView } from "./components/NowPlayingView";
 import { AudioDacCenter } from "./components/AudioDacCenter";
+import { GoogleDriveView } from "./components/GoogleDriveView";
+import { ListeningLogView } from "./components/ListeningLogView";
 import { SettingsView } from "./components/SettingsView";
 import { QueueDrawer } from "./components/QueueDrawer";
 import { SignalPathModal } from "./components/SignalPathModal";
 import { TrackInfoModal } from "./components/TrackInfoModal";
 import {
+  Cloud,
   Disc3,
   Headphones,
   Heart,
+  History,
   Home,
   Library,
   ListMusic,
@@ -124,7 +134,56 @@ const DEFAULT_SETTINGS: AppSettings = {
     showTranslation: true,
     autoGenerate: true,
   },
+  gdrive: {
+    clientId: "",
+    clientSecret: "",
+    accessToken: null,
+    refreshToken: null,
+    tokenExpiresAt: null,
+    userEmail: null,
+    userName: null,
+    backupFolderId: null,
+    backupFileId: null,
+    lastBackupAt: null,
+    lastBackupCount: null,
+    autoBackupLog: true,
+    maxCacheMb: 2048,
+  },
 };
+
+function driveItemToVirtualTrack(item: GDriveItem): Track {
+  const parts = item.name.split(".");
+  const ext = parts.length > 1 ? parts[parts.length - 1].toUpperCase() : "AUDIO";
+  const title = parts.length > 1 ? parts.slice(0, -1).join(".") : item.name;
+  return {
+    id: 0,
+    path: item.cachedPath || `gdrive://${item.id}/${item.name}`,
+    title,
+    artist: "Google Drive",
+    album: "Cloud Library",
+    albumArtist: "Google Drive",
+    genre: null,
+    trackNumber: null,
+    discNumber: null,
+    year: null,
+    durationMs: 0,
+    sampleRate: null,
+    bitDepth: null,
+    channels: null,
+    bitrateKbps: null,
+    format: ext,
+    fileSize: item.size,
+    coverPath: null,
+    accentColor: null,
+    hasLyrics: false,
+    isFavorite: false,
+    playCount: 0,
+    lastPlayed: null,
+    dateAdded: 0,
+    replaygainTrack: null,
+    replaygainAlbum: null,
+  };
+}
 
 export default function App() {
   const [tab, setTab] = useState<NavTab>("home");
@@ -154,6 +213,13 @@ export default function App() {
   const [aiLyricsLoading, setAiLyricsLoading] = useState(false);
   const [lyricsOffsetMs, setLyricsOffsetMs] = useState(0);
 
+  const [listeningLog, setListeningLog] = useState<ListeningLogEntry[]>([]);
+  const [loadingLog, setLoadingLog] = useState(false);
+
+  const [gdriveStatus, setGdriveStatus] = useState<GDriveStatus | null>(null);
+  const [gdriveProgress, setGdriveProgress] = useState<GDriveDownloadProgress | null>(null);
+  const [syncingDriveLog, setSyncingDriveLog] = useState(false);
+
   const [queueOpen, setQueueOpen] = useState(false);
   const [signalPathOpen, setSignalPathOpen] = useState(false);
   const [inspectTrack, setInspectTrack] = useState<Track | null>(null);
@@ -175,6 +241,10 @@ export default function App() {
   );
   const activeTrackPathRef = useRef<string | null>(null);
   const aiRequestedKeyRef = useRef<string | null>(null);
+  const tabRef = useRef(tab);
+  const gdriveStatusRef = useRef(gdriveStatus);
+  const syncingDriveRef = useRef(false);
+  const syncDebounceTimerRef = useRef<number | null>(null);
   tracksRef.current = tracks;
   queueRef.current = queue;
   queueIdxRef.current = queueIdx;
@@ -183,6 +253,20 @@ export default function App() {
   playbackRef.current = playback;
   settingsRef.current = settings;
   activeTrackPathRef.current = currentTrack?.path ?? null;
+  tabRef.current = tab;
+  gdriveStatusRef.current = gdriveStatus;
+
+  const refreshListeningLog = useCallback(async () => {
+    setLoadingLog(true);
+    try {
+      const rows = await invoke<ListeningLogEntry[]>("get_listening_log", { limit: 5000 });
+      setListeningLog(rows);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingLog(false);
+    }
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -259,39 +343,122 @@ export default function App() {
               ? 0
               : -1;
       const nextTrack = nextIdx >= 0 ? q[nextIdx] : null;
+      const gaplessPath =
+        nextTrack && !nextTrack.path.startsWith("gdrive://") ? nextTrack.path : null;
       invoke("set_next_track", {
-        path: nextTrack?.path ?? null,
-        sampleRate: nextTrack?.sampleRate ?? null,
-        bitDepth: nextTrack?.bitDepth ?? null,
-        format: nextTrack?.format ?? null,
+        path: gaplessPath,
+        sampleRate: gaplessPath ? nextTrack?.sampleRate ?? null : null,
+        bitDepth: gaplessPath ? nextTrack?.bitDepth ?? null : null,
+        format: gaplessPath ? nextTrack?.format ?? null : null,
       }).catch(() => {});
     },
     []
   );
 
+  const syncDriveLog = useCallback(
+    async (opts?: { silent?: boolean; forceConnected?: boolean }) => {
+      if (!opts?.forceConnected && !gdriveStatusRef.current?.connected) {
+        return;
+      }
+      if (syncingDriveRef.current) return;
+      syncingDriveRef.current = true;
+      setSyncingDriveLog(true);
+      try {
+        const res = await invoke<GDriveSyncResult>("gdrive_sync_listening_log");
+        const nextStatus = await invoke<GDriveStatus>("gdrive_get_status").catch(() => null);
+        if (nextStatus) setGdriveStatus(nextStatus);
+        if (res.pulled > 0 || tabRef.current === "log") {
+          refreshListeningLog();
+        }
+        if (!opts?.silent) {
+          if (res.pulled > 0 || res.pushed > 0) {
+            showToast(
+              `Synced with Google Drive (${res.pulled} pulled, ${res.pushed} pushed • ${res.total} total)`
+            );
+          } else {
+            showToast(`Listening log is up to date (${res.total} plays)`);
+          }
+        } else if (res.pulled > 0) {
+          showToast(
+            `Synced ${res.pulled} new play${res.pulled === 1 ? "" : "s"} from another device`
+          );
+        }
+      } catch (e) {
+        if (!opts?.silent) {
+          showToast(`Google Drive sync failed: ${e}`);
+        }
+      } finally {
+        syncingDriveRef.current = false;
+        setSyncingDriveLog(false);
+      }
+    },
+    [refreshListeningLog, showToast]
+  );
+
+  const scheduleAutoSyncDriveLog = useCallback(() => {
+    if (!gdriveStatusRef.current?.connected || !settingsRef.current.gdrive?.autoBackupLog) {
+      return;
+    }
+    if (syncDebounceTimerRef.current !== null) {
+      window.clearTimeout(syncDebounceTimerRef.current);
+    }
+    syncDebounceTimerRef.current = window.setTimeout(() => {
+      syncDebounceTimerRef.current = null;
+      syncDriveLog({ silent: true });
+    }, 20_000);
+  }, [syncDriveLog]);
+
   const playTrackNow = useCallback(
     async (track: Track, q: Track[], idx: number) => {
       try {
+        let resolved = track;
+        let activeQueue = q;
+        if (track.path.startsWith("gdrive://")) {
+          const rest = track.path.slice("gdrive://".length);
+          const slash = rest.indexOf("/");
+          const fileId = slash >= 0 ? rest.slice(0, slash) : rest;
+          const fileName = slash >= 0 ? rest.slice(slash + 1) : track.title;
+          showToast(`Buffering "${fileName}" from Google Drive...`);
+          resolved = await invoke<Track>("gdrive_prepare_track", {
+            fileId,
+            name: fileName,
+            sizeHint: track.fileSize > 0 ? track.fileSize : null,
+          });
+          setGdriveProgress(null);
+          activeQueue = q.map((item, i) => (i === idx ? resolved : item));
+          setQueue((prev) =>
+            prev.map((item) => (item.path === track.path ? resolved : item))
+          );
+          invoke<GDriveStatus>("gdrive_get_status")
+            .then(setGdriveStatus)
+            .catch(() => {});
+        }
+
         await invoke("play_track", {
-          path: track.path,
-          sampleRate: track.sampleRate,
-          bitDepth: track.bitDepth,
-          format: track.format,
+          path: resolved.path,
+          sampleRate: resolved.sampleRate,
+          bitDepth: resolved.bitDepth,
+          format: resolved.format,
         });
         // Update local play count optimistically
         const now = Math.floor(Date.now() / 1000);
         setTracks((prev) =>
           prev.map((t) =>
-            t.path === track.path ? { ...t, playCount: t.playCount + 1, lastPlayed: now } : t
+            t.path === resolved.path ? { ...t, playCount: t.playCount + 1, lastPlayed: now } : t
           )
         );
-        notifyTrackStarted(track);
-        syncGaplessNext(q, idx, shuffleRef.current, repeatRef.current);
+        notifyTrackStarted(resolved);
+        syncGaplessNext(activeQueue, idx, shuffleRef.current, repeatRef.current);
+        if (tabRef.current === "log") {
+          refreshListeningLog();
+        }
+        scheduleAutoSyncDriveLog();
       } catch (e) {
+        setGdriveProgress(null);
         showToast(`Playback failed: ${e}`);
       }
     },
-    [notifyTrackStarted, showToast, syncGaplessNext]
+    [notifyTrackStarted, refreshListeningLog, scheduleAutoSyncDriveLog, showToast, syncGaplessNext]
   );
 
   const playFromList = useCallback(
@@ -372,13 +539,14 @@ export default function App() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const [loadedSettings, cachedTracks, loadedPlaylists, devs, pw, pb] = await Promise.all([
+      const [loadedSettings, cachedTracks, loadedPlaylists, devs, pw, pb, gdStatus] = await Promise.all([
         invoke<AppSettings>("get_settings"),
         invoke<Track[]>("get_library"),
         invoke<Playlist[]>("get_playlists"),
         invoke<AudioDevice[]>("get_audio_devices"),
         invoke<PipeWireStatus>("get_pipewire_status"),
         invoke<PlaybackState>("get_playback_state"),
+        invoke<GDriveStatus>("gdrive_get_status").catch(() => null),
       ]);
       if (!active) return;
       setSettings(loadedSettings);
@@ -386,9 +554,14 @@ export default function App() {
       setDevices(devs);
       setPipewire(pw);
       setPlayback(pb);
+      if (gdStatus) setGdriveStatus(gdStatus);
 
       if (loadedSettings.lastfm?.enabled && loadedSettings.lastfm?.sessionKey) {
         invoke("lastfm_flush_pending").catch(() => {});
+      }
+
+      if (gdStatus?.connected && loadedSettings.gdrive?.autoBackupLog) {
+        syncDriveLog({ silent: true, forceConnected: true });
       }
 
       if (cachedTracks.length > 0) {
@@ -438,7 +611,12 @@ export default function App() {
         }
         if (nextIdx >= 0) {
           setQueueIdx(nextIdx);
-          invoke("record_play", { path: nextPath }).catch(() => {});
+          invoke("record_play", { path: nextPath })
+            .then(() => {
+              if (tabRef.current === "log") refreshListeningLog();
+              scheduleAutoSyncDriveLog();
+            })
+            .catch(() => {});
           if (q[nextIdx]) {
             notifyTrackStarted(q[nextIdx]);
           }
@@ -473,6 +651,9 @@ export default function App() {
           e.payload === "Track" ? "one" : e.payload === "Playlist" ? "all" : "off";
         setRepeatMode(mapped);
       });
+      const u10 = await listen<GDriveDownloadProgress>("gdrive-download-progress", (e) => {
+        setGdriveProgress(e.payload);
+      });
 
       if (disposed) {
         u1();
@@ -484,8 +665,9 @@ export default function App() {
         u7();
         u8();
         u9();
+        u10();
       } else {
-        unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9);
+        unlisteners.push(u1, u2, u3, u4, u5, u6, u7, u8, u9, u10);
       }
     })();
 
@@ -767,6 +949,10 @@ export default function App() {
         setQueueOpen((v) => !v);
       } else if (e.key === "l" || e.key === "L") {
         setTab("nowPlaying");
+      } else if (e.key === "d" || e.key === "D") {
+        setTab("drive");
+      } else if (e.key === "h" || e.key === "H") {
+        setTab("log");
       } else if ((e.key === "f" || e.key === "F") && currentTrack) {
         handleToggleFavorite(currentTrack.path);
       }
@@ -861,6 +1047,201 @@ export default function App() {
     setPlaylists(await invoke<Playlist[]>("get_playlists"));
   };
 
+  useEffect(() => {
+    if (tab === "log") {
+      refreshListeningLog();
+    }
+  }, [tab, refreshListeningLog]);
+
+  const handlePlayLogEntry = async (entry: ListeningLogEntry) => {
+    const idx = tracks.findIndex((t) => t.path === entry.trackPath);
+    if (idx >= 0) {
+      await playFromList(tracks, idx);
+      return;
+    }
+    try {
+      await invoke("play_track", {
+        path: entry.trackPath,
+        sampleRate: entry.sampleRate,
+        bitDepth: entry.bitDepth,
+        format: entry.format,
+      });
+      if (tabRef.current === "log") refreshListeningLog();
+    } catch (e) {
+      showToast(`Playback failed: ${e}`);
+    }
+  };
+
+  const handleDeleteLogEntry = async (id: number) => {
+    try {
+      await invoke("delete_listening_log_entry", { id });
+      setListeningLog((prev) => prev.filter((e) => e.id !== id));
+    } catch (e) {
+      showToast(`Failed to remove log entry: ${e}`);
+    }
+  };
+
+  const handleClearListeningLog = async () => {
+    try {
+      await invoke("clear_listening_log");
+      setListeningLog([]);
+      showToast("Listening log cleared");
+    } catch (e) {
+      showToast(`Failed to clear log: ${e}`);
+    }
+  };
+
+  const handleExportListeningLog = async (opts: {
+    format: "csv" | "json" | "md" | "m3u8";
+    fromTs: number | null;
+    search: string;
+    hiresOnly: boolean;
+    bitPerfectOnly: boolean;
+  }) => {
+    try {
+      const savedPath = await invoke<string | null>("export_listening_log", {
+        format: opts.format,
+        fromTs: opts.fromTs,
+        toTs: null,
+        search: opts.search.trim() ? opts.search : null,
+        hiresOnly: opts.hiresOnly,
+        bitPerfectOnly: opts.bitPerfectOnly,
+      });
+      if (savedPath) {
+        showToast(`Exported listening log to ${savedPath}`);
+      }
+    } catch (e) {
+      showToast(`Export failed: ${e}`);
+    }
+  };
+
+  const handleSyncDriveLog = useCallback(async () => {
+    await syncDriveLog({ silent: false });
+  }, [syncDriveLog]);
+
+  const handleGoogleSignedIn = useCallback(
+    async (nextStatus: GDriveStatus) => {
+      setGdriveStatus(nextStatus);
+      gdriveStatusRef.current = nextStatus;
+      try {
+        const latest = await invoke<AppSettings>("get_settings");
+        setSettings(latest);
+      } catch {
+        // ignore
+      }
+      showToast(`Signed in as ${nextStatus.userEmail || "Google User"}`);
+      if (nextStatus.connected) {
+        await syncDriveLog({ silent: false, forceConnected: true });
+      }
+    },
+    [showToast, syncDriveLog]
+  );
+
+  const handleGoogleSignOut = useCallback(async () => {
+    try {
+      const next = await invoke<GDriveStatus>("gdrive_disconnect");
+      setGdriveStatus(next);
+      showToast("Signed out from Google");
+    } catch (e) {
+      showToast(`Sign out failed: ${e}`);
+    }
+  }, [showToast]);
+
+  const handleRestoreFromDrive = async () => {
+    try {
+      const res = await invoke<GDriveRestoreResult>("gdrive_restore_listening_log");
+      await refreshListeningLog();
+      showToast(
+        `Restored ${res.added} new log entries from Google Drive (${res.skipped} already present)`
+      );
+    } catch (e) {
+      showToast(`Google Drive restore failed: ${e}`);
+    }
+  };
+
+  // Periodic background cross-device sync (every 5 minutes while signed in)
+  useEffect(() => {
+    if (!gdriveStatus?.connected || !settings.gdrive?.autoBackupLog) return;
+    const id = window.setInterval(() => {
+      syncDriveLog({ silent: true });
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(id);
+  }, [gdriveStatus?.connected, settings.gdrive?.autoBackupLog, syncDriveLog]);
+
+  // Clear pending post-play sync timer on unmount
+  useEffect(() => {
+    return () => {
+      if (syncDebounceTimerRef.current !== null) {
+        window.clearTimeout(syncDebounceTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handlePlayDriveItems = async (items: GDriveItem[], startIndex: number) => {
+    const queueTracks = items.map(driveItemToVirtualTrack);
+    await playFromList(queueTracks, startIndex);
+  };
+
+  const handleAddDriveItemsToQueue = (items: GDriveItem[]) => {
+    const tracksToAdd = items.map(driveItemToVirtualTrack);
+    handleAddToQueue(tracksToAdd);
+  };
+
+  const handleAddDriveItemsToPlaylist = async (
+    items: GDriveItem[],
+    target: { playlistId: number } | { newPlaylistName: string }
+  ) => {
+    const audioOnly = items.filter((item) => !item.isFolder);
+    if (audioOnly.length === 0) {
+      showToast("No supported Google Drive audio tracks to add");
+      return;
+    }
+    const uris = audioOnly.map((item) => `gdrive://${item.id}/${item.name}`);
+    try {
+      let playlistId: number;
+      let playlistName: string;
+      if ("newPlaylistName" in target) {
+        const created = await invoke<Playlist>("create_playlist", {
+          name: target.newPlaylistName,
+          description: "Synced from Google Drive",
+        });
+        playlistId = created.id;
+        playlistName = created.name;
+      } else {
+        playlistId = target.playlistId;
+        playlistName =
+          playlists.find((p) => p.id === playlistId)?.name || "Playlist";
+      }
+      await invoke("add_tracks_to_playlist", { playlistId, paths: uris });
+      setPlaylists(await invoke<Playlist[]>("get_playlists"));
+      showToast(
+        `Added ${uris.length} Google Drive track${uris.length === 1 ? "" : "s"} to "${playlistName}"`
+      );
+    } catch (e) {
+      showToast(`Failed adding Google Drive tracks to playlist: ${e}`);
+    }
+  };
+
+  const handleAddDriveFolderToPlaylist = async (
+    folderId: string,
+    folderName: string,
+    target: { playlistId: number } | { newPlaylistName: string }
+  ) => {
+    showToast(`Scanning Google Drive folder "${folderName}"...`);
+    try {
+      const audioItems = await invoke<GDriveItem[]>("gdrive_list_folder_audio_recursive", {
+        folderId,
+      });
+      if (audioItems.length === 0) {
+        showToast(`No supported audio files found in "${folderName}"`);
+        return;
+      }
+      await handleAddDriveItemsToPlaylist(audioItems, target);
+    } catch (e) {
+      showToast(`Failed scanning Google Drive folder: ${e}`);
+    }
+  };
+
   const handleSaveQueueAsPlaylist = async (name: string) => {
     try {
       const created = await invoke<Playlist>("create_playlist", { name, description: "" });
@@ -897,7 +1278,7 @@ export default function App() {
       <aside className="nav-rail">
         <button
           className="brand-badge"
-          title="ArchiveTune Linux"
+          title="Symphotific — by fewergvg"
           onClick={() => setTab("home")}
         >
           <Sparkles size={20} />
@@ -941,6 +1322,46 @@ export default function App() {
             <SlidersHorizontal size={20} />
           </span>
           Audio
+        </button>
+
+        <button
+          className={`rail-btn ${tab === "drive" ? "active" : ""}`}
+          onClick={() => setTab("drive")}
+          title={
+            gdriveStatus?.connected
+              ? `Google Sync: ${gdriveStatus.userEmail || "Connected"} (D)`
+              : "Sign in with Google & Drive (D)"
+          }
+        >
+          <span className="rail-pill" style={{ position: "relative" }}>
+            <Cloud size={20} />
+            {gdriveStatus?.connected && (
+              <span
+                style={{
+                  position: "absolute",
+                  top: 4,
+                  right: 10,
+                  width: 7,
+                  height: 7,
+                  borderRadius: "50%",
+                  background: syncingDriveLog ? "#fbbf24" : "#34d399",
+                  boxShadow: "0 0 0 2px var(--bg-rail, #11131a)",
+                }}
+              />
+            )}
+          </span>
+          Drive
+        </button>
+
+        <button
+          className={`rail-btn ${tab === "log" ? "active" : ""}`}
+          onClick={() => setTab("log")}
+          title="Listening Log (H)"
+        >
+          <span className="rail-pill">
+            <History size={20} />
+          </span>
+          Log
         </button>
 
         <button
@@ -1126,12 +1547,60 @@ export default function App() {
           />
         )}
 
+        {tab === "drive" && (
+          <GoogleDriveView
+            settings={settings}
+            status={gdriveStatus}
+            downloadProgress={gdriveProgress}
+            currentTrack={currentTrack}
+            playlists={playlists}
+            syncingDrive={syncingDriveLog}
+            onSignedIn={handleGoogleSignedIn}
+            onStatusChange={setGdriveStatus}
+            onPlayDriveItems={handlePlayDriveItems}
+            onAddDriveItemsToQueue={handleAddDriveItemsToQueue}
+            onAddDriveFolderToPlaylist={handleAddDriveFolderToPlaylist}
+            onAddDriveItemsToPlaylist={handleAddDriveItemsToPlaylist}
+            onSyncLog={handleSyncDriveLog}
+            onRestoreLog={handleRestoreFromDrive}
+            onShowToast={showToast}
+          />
+        )}
+
+        {tab === "log" && (
+          <ListeningLogView
+            entries={listeningLog}
+            loading={loadingLog}
+            tracks={tracks}
+            currentTrack={currentTrack}
+            driveConnected={Boolean(gdriveStatus?.connected)}
+            driveEmail={gdriveStatus?.userEmail ?? null}
+            lastSyncedAt={gdriveStatus?.lastBackupAt ?? null}
+            syncingDrive={syncingDriveLog}
+            autoSyncEnabled={Boolean(settings.gdrive?.autoBackupLog)}
+            onRefresh={refreshListeningLog}
+            onPlayEntry={handlePlayLogEntry}
+            onDeleteEntry={handleDeleteLogEntry}
+            onClearAll={handleClearListeningLog}
+            onExport={handleExportListeningLog}
+            onSyncWithDrive={handleSyncDriveLog}
+            onRestoreFromDrive={handleRestoreFromDrive}
+            onOpenDrive={() => setTab("drive")}
+          />
+        )}
+
         {tab === "settings" && (
           <SettingsView
             settings={settings}
             trackCount={tracks.length}
             scanning={scanning}
             scanProgress={scanProgress}
+            gdriveStatus={gdriveStatus}
+            syncingDrive={syncingDriveLog}
+            onSyncDriveLog={handleSyncDriveLog}
+            onGoogleSignedIn={handleGoogleSignedIn}
+            onGoogleSignOut={handleGoogleSignOut}
+            onOpenDrive={() => setTab("drive")}
             onUpdateSettings={handleUpdateSettings}
             onRefreshSettings={async () => {
               const latest = await invoke<AppSettings>("get_settings");

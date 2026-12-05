@@ -246,7 +246,7 @@ export function AudioDacCenter({
                 {!pipewire.multiRateConfigured && (
                   <div className="pw-action-box">
                     <div style={{ fontSize: 12, color: "var(--text-muted)", flex: 1 }}>
-                      PipeWire is currently locked to <strong>48 kHz</strong>, resampling 44.1 kHz CD &amp; Hi-Res FLACs. Install ArchiveTune&apos;s user config to enable native 44.1–384 kHz switching:
+                      PipeWire is currently locked to <strong>48 kHz</strong>, resampling 44.1 kHz CD &amp; Hi-Res FLACs. Install Symphotific&apos;s user config to enable native 44.1–384 kHz switching:
                     </div>
                     <button className="pill-btn primary sm" onClick={onInstallPipeWireConfig}>
                       <Wrench size={14} />
